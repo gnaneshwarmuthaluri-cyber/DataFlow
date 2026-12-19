@@ -7,6 +7,24 @@
   const TYPE_LABEL = { source: "Source", vendor: "Vendor", warehouse: "Warehouse", downstream: "Downstream" };
   const SVG_NS = "http://www.w3.org/2000/svg";
 
+  // Public read-only share pages set data-shared-kind / data-shared-token on <body>.
+  const SHARED = document.body.dataset.sharedToken
+    ? { kind: document.body.dataset.sharedKind, token: document.body.dataset.sharedToken, rootId: null }
+    : null;
+  const params = new URLSearchParams(location.search);
+  let readOnly = !!SHARED;   // public share, or a flow shared with the user as viewer
+
+  function sharedUrl(id) {
+    const base = `/api/shared/${SHARED.kind}/${encodeURIComponent(SHARED.token)}`;
+    if (SHARED.kind === "folder") return `${base}/flows/${id}`;
+    if (SHARED.rootId === null || id === SHARED.rootId) return base;
+    return `${base}/subflows/${id}`;
+  }
+  function applyReadOnly() {
+    readOnly = !!SHARED || (state.flow && state.flow.access === "viewer");
+    document.body.classList.toggle("readonly", !!readOnly);
+  }
+
   const state = {
     flows: [],
     flow: null,            // full flow detail
@@ -25,6 +43,8 @@
   };
 
   const $ = (sel) => document.querySelector(sel);
+  // Assign a handler only if the element exists on this page (shared pages omit edit controls).
+  const on = (sel, prop, fn) => { const e = $(sel); if (e) e[prop] = fn; };
   const svg = $("#canvas");
   const viewport = $("#viewport");
 
@@ -105,21 +125,27 @@
 
   // ------------------------------------------------------------ data loading
   async function loadFlows() {
+    if (SHARED) return;
     state.flows = await api("/api/flows");
     renderFlowList();
   }
 
   async function loadFlow(id, { fit = true } = {}) {
-    state.flow = await api(`/api/flows/${id}`);
+    state.flow = await api(SHARED ? sharedUrl(id) : `/api/flows/${id}`);
+    if (SHARED && SHARED.rootId === null && SHARED.kind === "flow") SHARED.rootId = state.flow.id;
+    applyReadOnly();
     state.selection = null;
     state.highlight = null;
     setMode(null);
     state.ownerFilter = "";
-    localStorage.setItem("dataflow:lastFlow", String(id));
-    history.replaceState(null, "", `#flow=${id}`);
+    if (!SHARED) {
+      localStorage.setItem("dataflow:lastFlow", String(id));
+      history.replaceState(null, "", `#flow=${id}`);
+    }
     renderAll();
     if (fit) fitView();
     if (state.viewpoint === "gps") renderGps();
+    window.dispatchEvent(new Event("dataflow:loaded"));
   }
 
   async function refreshFlow() {
@@ -131,6 +157,7 @@
     }
     state.selection = sel;
     await loadFlows();
+    applyReadOnly();
     renderAll();
   }
 
@@ -148,6 +175,7 @@
 
   function renderFlowList() {
     const ul = $("#flow-list");
+    if (!ul) return;
     ul.innerHTML = "";
     const tops = state.flows.filter((f) => !f.parent_flow_id);
     for (const f of tops) {
@@ -184,7 +212,7 @@
         bc.insertAdjacentHTML("beforeend", `<span class="current">${esc(b.name)}</span>`);
         const gen = state.generatorBadge[b.id];
         if (gen) {
-          const label = { llm: "✨ AI generated", local: "⚙ Local parser", "local-fallback": "⚙ Local parser (LLM unavailable)", vsdx: "⇩ Imported from Visio" }[gen] || gen;
+          const label = { llm: "✨ AI generated", local: "⚙ Local parser", "local-fallback": "⚙ Local parser (LLM unavailable)", vsdx: "⇩ Imported from Visio", "repo-local": "⌥ From GitHub repo", "repo-llm": "⌥ From GitHub repo (AI)", "repo-local-fallback": "⌥ From GitHub repo" }[gen] || gen;
           bc.insertAdjacentHTML("beforeend", `<span class="gen-badge" title="How this flow was created">${label}</span>`);
         }
       } else {
@@ -206,9 +234,10 @@
       li.dataset.pathId = p.id;
       if (state.highlight && state.highlight.pathId === p.id) li.classList.add("active");
       li.innerHTML = `<span class="line-hl"></span><span class="name" title="${esc(p.description)}">${esc(p.name)}</span>` +
-        `<span class="meta">${p.node_ids.length} steps</span><button class="icon-btn" title="Delete path">✕</button>`;
+        `<span class="meta">${p.node_ids.length} steps</span>${readOnly ? "" : '<button class="icon-btn" title="Delete path">✕</button>'}`;
       li.onclick = () => highlightPath(p);
-      li.querySelector(".icon-btn").onclick = async (ev) => {
+      const del = li.querySelector(".icon-btn");
+      if (del) del.onclick = async (ev) => {
         ev.stopPropagation();
         if (!confirm(`Delete path "${p.name}"?`)) return;
         await api(`/api/paths/${p.id}`, { method: "DELETE" });
@@ -544,6 +573,20 @@
       const n = f.nodes.find((x) => x.id === sel.id);
       if (!n) { state.selection = null; return; }
       empty.hidden = true; nBox.hidden = false;
+      if (readOnly) {
+        nBox.innerHTML = `<span class="badge"><i class="dot ${n.system_type}"></i>${TYPE_LABEL[n.system_type]} node</span>
+          <h3 style="margin:8px 0 4px">${esc(n.name)}</h3>
+          <dl class="flow-meta">
+            ${n.swimlane ? `<dt>Swimlane</dt><dd>${esc(n.swimlane)}</dd>` : ""}
+            ${n.owner ? `<dt>Owner</dt><dd>${esc(n.owner)}</dd>` : ""}
+            ${n.narration ? `<dt>Narration</dt><dd>${esc(n.narration)}</dd>` : ""}
+            ${n.description ? `<dt>Description</dt><dd>${esc(n.description)}</dd>` : ""}
+          </dl>
+          ${n.subflow_id ? '<div class="inspector-actions"><button class="btn" id="n-subflow">Open sub-flow ↗</button></div>' : ""}`;
+        const sb = $("#n-subflow");
+        if (sb) sb.onclick = () => loadFlow(n.subflow_id);
+        return;
+      }
       nBox.innerHTML = `
         <span class="badge"><i class="dot ${n.system_type}"></i>${TYPE_LABEL[n.system_type]} node</span>
         <div class="form-row"><label>Name</label><input id="n-name" value="${esc(n.name)}"></div>
@@ -581,6 +624,12 @@
       if (!e) { state.selection = null; return; }
       const s = f.nodes.find((n) => n.id === e.source_id), t = f.nodes.find((n) => n.id === e.target_id);
       empty.hidden = true; eBox.hidden = false;
+      if (readOnly) {
+        eBox.innerHTML = `<span class="badge">Connection</span><h3 style="margin:8px 0 4px">${esc(s?.name)} → ${esc(t?.name)}</h3>` +
+          (e.name ? `<dl class="flow-meta"><dt>Name</dt><dd>${esc(e.name)}</dd></dl>` : "") +
+          (e.owner ? `<dl class="flow-meta"><dt>Owner</dt><dd>${esc(e.owner)}</dd></dl>` : "");
+        return;
+      }
       eBox.innerHTML = `
         <span class="badge">Connection</span>
         <p class="muted" style="margin-top:0">${esc(s?.name)} → ${esc(t?.name)}</p>
@@ -665,8 +714,8 @@
     state.mode = mode;
     state.connectFrom = null;
     if (mode === "path") { state.pathDraft = { nodes: [], edges: [] }; state.highlight = null; }
-    $("#btn-connect").classList.toggle("active", mode === "connect");
-    $("#btn-new-path").classList.toggle("active", mode === "path");
+    $("#btn-connect")?.classList.toggle("active", mode === "connect");
+    $("#btn-new-path")?.classList.toggle("active", mode === "path");
     updateBanner();
   }
 
@@ -704,6 +753,41 @@
     } catch (e) { toast(e.message, true); }
   }
 
+  async function autoRoute() {
+    if (!SHARED) {
+      try {
+        const r = await api(`/api/flows/${state.flow.id}/route`);
+        if (r && r.node_ids && r.node_ids.length >= 2) return { name: "Auto route", node_ids: r.node_ids, edge_ids: r.edge_ids || [] };
+      } catch (e) { /* ignore */ }
+    }
+    return clientLongestRoute();
+  }
+
+  function clientLongestRoute() {
+    const f = state.flow;
+    const out = new Map(f.nodes.map((n) => [n.id, []]));
+    f.edges.forEach((e) => out.get(e.source_id)?.push(e));
+    let best = [];
+    const dfs = (id, chain, seen) => {
+      if (chain.length > best.length) best = chain.slice();
+      for (const e of out.get(id) || []) {
+        if (seen.has(e.target_id)) continue;
+        seen.add(e.target_id); chain.push(e.target_id);
+        dfs(e.target_id, chain, seen);
+        chain.pop(); seen.delete(e.target_id);
+      }
+    };
+    const targets = new Set(f.edges.map((e) => e.target_id));
+    for (const n of f.nodes) if (!targets.has(n.id)) dfs(n.id, [n.id], new Set([n.id]));
+    if (best.length < 2) return null;
+    const ids = new Set();
+    for (let i = 0; i < best.length - 1; i++) {
+      const e = f.edges.find((x) => x.source_id === best[i] && x.target_id === best[i + 1]);
+      if (e) ids.add(e.id);
+    }
+    return { name: "Auto route", node_ids: best, edge_ids: [...ids] };
+  }
+
   function highlightPath(p) {
     if (state.mode) setMode(null);
     if (state.highlight && state.highlight.pathId === p.id) { state.highlight = null; }
@@ -737,6 +821,11 @@
 
   function onNodePointerDown(ev, n, g) {
     if (ev.button !== 0) return;
+    if (readOnly) {
+      ev.stopPropagation();
+      drag = { node: n, g, dx: 0, dy: 0, startX: ev.clientX, startY: ev.clientY, moved: false, laneMode: false, locked: true };
+      return;
+    }
     ev.stopPropagation();
     const w = clientToWorld(ev);
     drag = { node: n, g, dx: w.x - DX(n), dy: w.y - DY(n), startX: ev.clientX, startY: ev.clientY, moved: false,
@@ -776,6 +865,7 @@
   window.addEventListener("pointerup", async () => {
     if (!drag) return;
     const d = drag; drag = null;
+    if (d.locked) { onNodeClick(d.node); return; }
     if (d.moved && d.laneMode) {
       const band = laneAtY(d.dropY ?? (d.node._dy + NODE_H / 2));
       const body = { x: d.node._pendingX ?? d.node.x };
@@ -843,20 +933,23 @@
     fitView();
   };
 
-  $("#owner-filter").onchange = (ev) => { state.ownerFilter = ev.target.value; renderGraph(); };
+  if ($("#owner-filter")) $("#owner-filter").onchange =(ev) => { state.ownerFilter = ev.target.value; renderGraph(); };
 
-  $("#btn-path").onclick = () => {
+  $("#btn-path").onclick = async () => {
     if (!state.flow) return;
     if (state.highlight) { state.highlight = null; renderGraph(); renderPaths(); updatePathButtons(); return; }
     if (state.flow.paths.length) { highlightPath(state.flow.paths[0]); return; }
+    const route = await autoRoute();
+    if (route) { highlightPath(route); return; }
+    if (readOnly) return toast("No paths in this flow.");
     setMode("path"); renderGraph();
     toast("No saved paths yet — click nodes in order to build one.");
   };
   $("#btn-clear-path").onclick = () => { state.highlight = null; renderGraph(); renderPaths(); updatePathButtons(); };
-  $("#btn-new-path").onclick = () => { if (!state.flow) return; setMode(state.mode === "path" ? null : "path"); renderGraph(); renderPaths(); };
-  $("#btn-connect").onclick = () => { if (!state.flow) return; setMode(state.mode === "connect" ? null : "connect"); renderGraph(); };
+  if ($("#btn-new-path")) $("#btn-new-path").onclick =() => { if (!state.flow) return; setMode(state.mode === "path" ? null : "path"); renderGraph(); renderPaths(); };
+  if ($("#btn-connect")) $("#btn-connect").onclick =() => { if (!state.flow) return; setMode(state.mode === "connect" ? null : "connect"); renderGraph(); };
 
-  $("#btn-add-node").onclick = async () => {
+  if ($("#btn-add-node")) $("#btn-add-node").onclick =async () => {
     if (!state.flow) return;
     const res = await modal({ title: "Add node", okText: "Add", fields: [
       { label: "Name", placeholder: "e.g. Settlement System" },
@@ -877,7 +970,7 @@
     } catch (e) { toast(e.message, true); }
   };
 
-  $("#btn-new-flow").onclick = async () => {
+  if ($("#btn-new-flow")) $("#btn-new-flow").onclick =async () => {
     const res = await modal({ title: "New flow", okText: "Create", fields: [
       { label: "Flow name", placeholder: "e.g. Payments Settlement" }, { label: "Description (optional)", type: "textarea" }] });
     if (!res || !res[0].trim()) return;
@@ -887,7 +980,7 @@
   };
 
   // Export (stub)
-  $("#btn-export").onclick = async () => {
+  if ($("#btn-export")) $("#btn-export").onclick =async () => {
     if (!state.flow) return;
     // TODO(export): once /api/flows/<id>/export/html returns a fully interactive standalone
     // HTML file (viewer + embedded data, no network), trigger a download directly and offer
@@ -921,6 +1014,11 @@
         : "No LLM configured — the free built-in local parser will be used. Set LLM_API_KEY (and optionally LLM_API_BASE / LLM_MODEL) to use an LLM.";
       $("#gen-use-llm").checked = !!st.llm_configured;
       $("#gen-use-llm").disabled = !st.llm_configured;
+      $("#repo-llm-status").textContent = st.llm_configured
+        ? `LLM configured (${st.llm_model}). Tick the box to let it refine the architecture.`
+        : "No LLM configured — the free built-in repo analyzer will be used.";
+      $("#repo-use-llm").checked = false;
+      $("#repo-use-llm").disabled = !st.llm_configured;
     } catch (e) { /* ignore */ }
   }
 
@@ -928,6 +1026,7 @@
     document.querySelectorAll(".import-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
     $("#import-vsdx").hidden = tab !== "vsdx";
     $("#import-text").hidden = tab !== "text";
+    $("#import-repo").hidden = tab !== "repo";
   }
 
   function importError(msg) {
@@ -942,10 +1041,16 @@
     await loadFlows();
     await loadFlow(flow.id);
     const gen = { llm: "Generated with the configured LLM", local: "Generated with the free local parser",
-                  "local-fallback": "LLM unavailable — generated with the free local parser", vsdx: "Imported from Visio" }[flow.generator] || "";
+                  "local-fallback": "LLM unavailable — generated with the free local parser", vsdx: "Imported from Visio",
+                  "repo-local": "Built from the GitHub repo with the free local analyzer",
+                  "repo-llm": "Built from the GitHub repo with the configured LLM",
+                  "repo-local-fallback": "LLM unavailable — built from the GitHub repo with the free local analyzer" }[flow.generator] || "";
     toast(`Created "${flow.name}" · ${flow.nodes.length} nodes, ${flow.edges.length} connections. ${gen}`);
   }
 
+  if (SHARED) {
+    // Read-only public page: none of the editing / import / share controls exist.
+  } else {
   $("#btn-import").onclick = () => openImportModal("vsdx");
   $("#btn-import-side").onclick = () => openImportModal("vsdx");
   $("#import-close").onclick = () => { $("#import-backdrop").hidden = true; };
@@ -980,9 +1085,93 @@
     finally { $("#gen-submit").disabled = false; }
   };
 
+  $("#repo-submit").onclick = async () => {
+    const repo_url = $("#repo-url").value.trim();
+    if (!repo_url) return importError("Enter a GitHub repository URL or owner/repo first.");
+    $("#repo-submit").disabled = true;
+    $("#repo-submit").textContent = "Analyzing repo…";
+    try {
+      const flow = await api("/api/flows/import/repo", { method: "POST", body: {
+        repo_url, name: $("#repo-name").value.trim(), use_llm: $("#repo-use-llm").checked } });
+      await afterImport(flow);
+    } catch (e) { importError(e.message); }
+    finally { $("#repo-submit").disabled = false; $("#repo-submit").textContent = "Build from repo"; }
+  };
+  $("#repo-url").addEventListener("keydown", (ev) => { if (ev.key === "Enter") $("#repo-submit").click(); });
+
+  // ------------------------------------------------------------ share dialog
+  const shareState = { type: null, id: null };
+  async function openShareDialog(type, id) {
+    shareState.type = type; shareState.id = id;
+    $("#share-backdrop").hidden = false;
+    await renderShareDialog();
+  }
+  async function renderShareDialog(note = "") {
+    const { type, id } = shareState;
+    const body = $("#share-body");
+    let st;
+    try { st = await api(`/api/shares/${type}/${id}`); }
+    catch (e) { body.innerHTML = `<p class="flash">${esc(e.message)}</p>`; return; }
+    $("#share-title").textContent = `Share ${type} “${st.name}”`;
+    const url = st.share_url ? location.origin + st.share_url : "";
+    body.innerHTML = `
+      <h4 class="share-h">Shareable read-only link</h4>
+      <p class="muted small">Anyone with the link can open this ${type} in a browser without signing in. They can highlight paths, toggle swimlanes, and zoom or pan, but cannot edit.</p>
+      <label class="checkbox small"><input type="checkbox" id="share-link-toggle" ${st.is_shared ? "checked" : ""}> Enable read-only link</label>
+      <div class="share-link-row" ${st.is_shared ? "" : "hidden"}>
+        <input id="share-link" type="text" readonly value="${esc(url)}">
+        <button class="btn" id="share-copy">Copy</button>
+        <a class="btn" id="share-open" href="${esc(st.share_url || "#")}" target="_blank" rel="noopener">Open</a>
+        <button class="btn ghost" id="share-regen" title="Generate a new link and invalidate the old one">↻ New link</button>
+      </div>
+      <h4 class="share-h">Invite by email</h4>
+      <p class="muted small">Invited teammates see this ${type} under <b>Shared with me</b> on their Homepage when they sign in with this email.</p>
+      <div class="share-invite-row">
+        <input id="share-email" type="email" placeholder="teammate@example.com">
+        <select id="share-role"><option value="viewer">Viewer</option><option value="editor">Editor</option></select>
+        <button class="btn accent" id="share-invite">Invite</button>
+      </div>
+      <ul class="list share-invites" id="share-invites">${st.invites.map((i) => '<li><span class="name">' + esc(i.email) + '</span><span class="meta">' + esc(i.role) + '</span><button class="icon-btn" data-remove="' + i.id + '" title="Remove">✕</button></li>').join("") || '<li class="muted small">No invites yet.</li>'}</ul>
+      <div class="flash" id="share-note" ${note ? "" : "hidden"}>${esc(note)}</div>`;
+    $("#share-link-toggle").onchange = async (ev) => {
+      await api(`/api/shares/${type}/${id}/link`, { method: "POST", body: { enabled: ev.target.checked } });
+      renderShareDialog(ev.target.checked ? "Read-only link enabled." : "Read-only link disabled.");
+    };
+    const copy = $("#share-copy");
+    if (copy) copy.onclick = async () => {
+      try { await navigator.clipboard.writeText(url); toast("Link copied"); }
+      catch (e) { $("#share-link").select(); document.execCommand("copy"); toast("Link copied"); }
+    };
+    const regen = $("#share-regen");
+    if (regen) regen.onclick = async () => {
+      await api(`/api/shares/${type}/${id}/link`, { method: "POST", body: { enabled: true, regenerate: true } });
+      renderShareDialog("New link generated. The previous link no longer works.");
+    };
+    $("#share-invite").onclick = async () => {
+      const email = $("#share-email").value.trim();
+      try {
+        await api(`/api/shares/${type}/${id}/invites`, { method: "POST", body: { email, role: $("#share-role").value } });
+        renderShareDialog(`Invited ${email}.`);
+      } catch (e) { renderShareDialog(e.message); }
+    };
+    $("#share-email").addEventListener("keydown", (ev) => { if (ev.key === "Enter") $("#share-invite").click(); });
+    body.querySelectorAll("[data-remove]").forEach((b) => {
+      b.onclick = async () => { await api(`/api/shares/invites/${b.dataset.remove}`, { method: "DELETE" }); renderShareDialog("Invite removed."); };
+    });
+  }
+  if ($("#share-close")) $("#share-close").onclick = () => { $("#share-backdrop").hidden = true; };
+  if ($("#share-backdrop")) $("#share-backdrop").addEventListener("click", (ev) => { if (ev.target.id === "share-backdrop") $("#share-backdrop").hidden = true; });
+  $("#btn-share-flow").onclick = () => {
+    if (!state.flow) return toast("Open a flow first", true);
+    if (state.flow.access && state.flow.access !== "owner") return toast("Only the owner can share this flow", true);
+    openShareDialog("flow", state.flow.breadcrumbs[0]?.id || state.flow.id);
+  };
+
   document.querySelectorAll(".example-chip").forEach((b) => {
     b.onclick = () => { $("#gen-prompt").value = b.dataset.example; };
   });
+
+  }
 
   // ------------------------------------------------------------ viewpoints
   document.querySelectorAll(".view-switch .tab").forEach((tab) => {
@@ -1062,11 +1251,50 @@
       if (s.consent === "unset" && !s.env_opt_in) $("#telemetry-banner").hidden = false;
     } catch (e) { /* ignore */ }
   }
+  if (!SHARED) {
   $("#telemetry-yes").onclick = async () => { await api("/api/telemetry/consent", { method: "POST", body: { granted: true } }); $("#telemetry-banner").hidden = true; toast("Thanks! Anonymous telemetry enabled."); };
   $("#telemetry-no").onclick = async () => { await api("/api/telemetry/consent", { method: "POST", body: { granted: false } }); $("#telemetry-banner").hidden = true; };
 
+  }
+
   // ------------------------------------------------------------ boot
+  async function bootShared() {
+    applyReadOnly();
+    try {
+      if (SHARED.kind === "folder") {
+        const folder = await api(`/api/shared/folder/${encodeURIComponent(SHARED.token)}`);
+        $("#shared-folder-section").hidden = false;
+        $("#shared-folder-name").textContent = folder.name;
+        $("#shared-folder-desc").textContent = folder.description || `${folder.flows.length} flow(s)`;
+        const ul = $("#shared-flow-list");
+        const renderList = () => {
+          ul.innerHTML = "";
+          folder.flows.forEach((f) => {
+            const li = document.createElement("li");
+            li.dataset.id = f.id;
+            if (state.flow && state.flow.breadcrumbs[0]?.id === f.id) li.classList.add("active");
+            li.innerHTML = `<span class="name">${esc(f.name)}</span><span class="meta">${f.node_count} nodes</span>`;
+            li.onclick = async () => { await loadFlow(f.id); renderList(); };
+            ul.appendChild(li);
+          });
+          if (!folder.flows.length) ul.innerHTML = '<li class="muted small">This folder is empty.</li>';
+        };
+        if (folder.flows.length) await loadFlow(folder.flows[0].id); else renderAll();
+        renderList();
+        window.addEventListener("dataflow:loaded", renderList);
+      } else {
+        const flow = await api(`/api/shared/flow/${encodeURIComponent(SHARED.token)}`);
+        SHARED.rootId = flow.id;
+        await loadFlow(flow.id);
+      }
+    } catch (e) {
+      $("#canvas-wrap").insertAdjacentHTML("afterbegin",
+        `<div class="shared-missing"><h2>This share link is not available</h2><p class="muted">The owner may have turned sharing off, or the link is incorrect.</p></div>`);
+    }
+  }
+
   async function boot() {
+    if (SHARED) return bootShared();
     await loadFlows();
     const hash = /flow=(\d+)/.exec(location.hash);
     const wanted = hash ? Number(hash[1]) : Number(localStorage.getItem("dataflow:lastFlow"));
@@ -1074,6 +1302,13 @@
     const first = exists ? wanted : (state.flows.find((f) => !f.parent_flow_id) || state.flows[0])?.id;
     if (first) await loadFlow(first); else renderAll();
     initTelemetry();
+    // Deep links from the Homepage guide / quick actions.
+    const imp = params.get("import");
+    if (imp) openImportModal(imp === "repo" ? "repo" : imp === "text" ? "text" : "vsdx");
+    if (params.get("lanes") === "1" && state.flow && !state.swimlanes) $("#btn-swimlanes").click();
+    if (params.get("path") === "1" && state.flow && state.flow.paths.length) highlightPath(state.flow.paths[0]);
+    if (params.get("share") === "1" && state.flow) openShareDialog("flow", state.flow.breadcrumbs[0]?.id || state.flow.id);
+    if (imp || params.get("lanes") || params.get("path") || params.get("share")) history.replaceState(null, "", location.pathname + location.hash);
   }
   window.addEventListener("resize", () => applyView());
   boot();

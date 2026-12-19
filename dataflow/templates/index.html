@@ -5,16 +5,22 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DataFlow</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/home.css') }}">
 </head>
 <body data-user-email="{{ user.email }}">
   <header class="topbar">
     <div class="brand"><span class="logo">⇄</span> DataFlow <span class="version">v{{ version }}</span></div>
+    <nav class="page-switch" aria-label="Home or Builder">
+      <a class="tab" href="/" id="nav-home">⌂ Home</a>
+      <a class="tab active" href="/builder" id="nav-builder">Builder</a>
+    </nav>
     <nav class="breadcrumbs" id="breadcrumbs" aria-label="Breadcrumb"></nav>
     <div class="view-switch" role="tablist">
       <button class="tab active" id="tab-graph" data-view="graph" role="tab">Graph</button>
       <button class="tab" id="tab-gps" data-view="gps" role="tab" title="Cinematic GPS view (preview)">GPS 3D <span class="pill">preview</span></button>
     </div>
     <div class="spacer"></div>
+    <button class="btn" id="btn-share-flow" title="Share this flow with a read-only link or by email">⤴ Share</button>
     <span class="user-chip" title="Signed in">{{ user.name or user.email }}</span>
     <form method="post" action="{{ url_for('auth.logout') }}"><button class="btn ghost" type="submit">Sign out</button></form>
   </header>
@@ -192,6 +198,7 @@
       <div class="import-tabs" role="tablist">
         <button class="tab import-tab active" data-tab="vsdx" role="tab">Upload .vsdx (Visio)</button>
         <button class="tab import-tab" data-tab="text" role="tab">AI / Text to Flow</button>
+        <button class="tab import-tab" data-tab="repo" role="tab">From GitHub Repo</button>
       </div>
 
       <div id="import-vsdx">
@@ -215,10 +222,33 @@
         </div>
         <label class="checkbox small"><input type="checkbox" id="gen-use-llm"> Use LLM when configured</label>
         <p class="small muted" id="llm-status"></p>
+        <p class="small muted llm-presets">Free LLM presets: <b>Ollama</b> (local) <code>LLM_API_BASE=http://localhost:11434/v1</code>, <code>LLM_MODEL=llama3.2</code>, <code>LLM_API_KEY=ollama</code> · <b>Groq</b> <code>LLM_API_BASE=https://api.groq.com/openai/v1</code>, <code>LLM_MODEL=llama-3.3-70b-versatile</code> · <b>OpenRouter</b> <code>LLM_API_BASE=https://openrouter.ai/api/v1</code>, <code>LLM_MODEL=meta-llama/llama-3.3-70b-instruct:free</code>. Without a key the free built-in parser is used.</p>
         <div class="modal-actions"><button class="btn accent" id="gen-submit">Build flow</button></div>
       </div>
 
+      <div id="import-repo" hidden>
+        <p class="muted small">Give a public GitHub repository and DataFlow builds how it works: it reads the repo's file tree and manifests, detects components (UI → API → services → storage → external systems), places them in swimlanes, connects them, and detects the main request / data path.</p>
+        <div class="form-row"><label for="repo-url">GitHub repository</label><input id="repo-url" type="text" placeholder="https://github.com/owner/repo  or  owner/repo"></div>
+        <div class="form-row"><label for="repo-name">Flow name (optional)</label><input id="repo-name" type="text" placeholder="Defaults to owner/repo DataFlow"></div>
+        <label class="checkbox small"><input type="checkbox" id="repo-use-llm"> Enhance with LLM when configured</label>
+        <p class="small muted" id="repo-llm-status"></p>
+        <div class="llm-presets small muted">
+          <b>Free options:</b> default = built-in local analyzer (no key, works offline after fetching the repo) ·
+          Ollama: <code>LLM_API_BASE=http://localhost:11434/v1</code> <code>LLM_MODEL=llama3.2</code> <code>LLM_API_KEY=ollama</code> ·
+          Groq free tier: <code>LLM_API_BASE=https://api.groq.com/openai/v1</code> <code>LLM_MODEL=llama-3.3-70b-versatile</code> ·
+          OpenRouter free models: <code>LLM_API_BASE=https://openrouter.ai/api/v1</code> <code>LLM_MODEL=meta-llama/llama-3.3-70b-instruct:free</code>
+        </div>
+        <div class="modal-actions"><button class="btn accent" id="repo-submit">Build from repo</button></div>
+      </div>
+
       <div class="flash" id="import-error" hidden></div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="share-backdrop" hidden>
+    <div class="modal share-modal" role="dialog" aria-modal="true" aria-labelledby="share-title">
+      <div class="import-head"><h3 id="share-title">Share</h3><button class="btn small ghost" id="share-close" aria-label="Close">✕</button></div>
+      <div id="share-body"></div>
     </div>
   </div>
 

@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Home · DataFlow</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/home.css') }}">
+</head>
+<body class="home-page" data-user-email="{{ user.email }}">
+  <header class="topbar">
+    <div class="brand"><span class="logo">⇄</span> DataFlow <span class="version">v{{ version }}</span></div>
+    <nav class="page-switch" aria-label="Home or Builder">
+      <a class="tab active" href="/" id="nav-home">⌂ Home</a>
+      <a class="tab" href="/builder" id="nav-builder">Builder</a>
+    </nav>
+    <div class="spacer"></div>
+    <span class="user-chip" title="Signed in">{{ user.name or user.email }}</span>
+    <form method="post" action="{{ url_for('auth.logout') }}"><button class="btn ghost" type="submit">Sign out</button></form>
+  </header>
+
+  <main class="home">
+    <section class="hero">
+      <div class="hero-text">
+        <p class="eyebrow">Workspace</p>
+        <h1>Welcome back, <span id="hero-name">{{ user.name or user.email }}</span> 👋</h1>
+        <p class="muted">Organize flows in folders, share them with teammates, and build new flows from Visio diagrams, text, or a GitHub repository.</p>
+        <div class="hero-actions">
+          <a class="btn accent" href="/builder" id="hero-open-builder">Open Graph Builder →</a>
+          <button class="btn" id="hero-new-flow">+ New flow</button>
+          <button class="btn" id="hero-new-folder">+ New folder</button>
+          <a class="btn" href="/builder?import=repo" id="hero-repo">⌥ Build from GitHub repo</a>
+        </div>
+      </div>
+      <div class="hero-stats" id="hero-stats"></div>
+    </section>
+
+    <div class="home-grid">
+      <div class="home-main">
+        <section class="card" id="folders-section">
+          <div class="card-head">
+            <h2>Folders &amp; Flows</h2>
+            <div class="card-actions">
+              <button class="btn small" id="btn-new-folder">+ New folder</button>
+              <button class="btn small accent" id="btn-new-flow">+ New flow</button>
+            </div>
+          </div>
+          <div class="folder-tabs" id="folder-tabs" role="tablist"></div>
+          <div class="folder-bar" id="folder-bar" hidden></div>
+          <div class="flow-cards" id="flow-cards"></div>
+        </section>
+
+        <section class="card" id="guide-section">
+          <div class="card-head"><h2>How it works</h2><span class="muted small">Four steps from blank canvas to a shared flow</span></div>
+          <div class="guide-grid">
+            <article class="guide-step">
+              <span class="step-num">1</span>
+              <h3>Build or import a flow</h3>
+              <p>Draw nodes and connections, upload a Visio <code>.vsdx</code>, describe the flow in text, or give a GitHub repo and let DataFlow map how it works.</p>
+              <div class="step-actions">
+                <a class="btn small" href="/builder#flow=SAMPLE" data-sample>Open sample flow</a>
+                <a class="btn small" href="/builder?import=vsdx">Upload .vsdx</a>
+                <a class="btn small" href="/builder?import=repo">Repo Analyzer</a>
+              </div>
+            </article>
+            <article class="guide-step">
+              <span class="step-num">2</span>
+              <h3>Organize with swimlanes &amp; sub-flows</h3>
+              <p>Group systems into horizontal swimlanes, assign owners, and drill into a node's internal sub-flow with breadcrumbs.</p>
+              <div class="step-actions"><a class="btn small" href="/builder?lanes=1" data-sample-lanes>Show swimlanes</a></div>
+            </article>
+            <article class="guide-step">
+              <span class="step-num">3</span>
+              <h3>Highlight &amp; save end-to-end paths</h3>
+              <p>Use <b>✦ Path</b> to highlight one route and dim the rest, or build a custom path from nodes and save it for later.</p>
+              <div class="step-actions"><a class="btn small" href="/builder?path=1" data-sample-path>Highlight a path</a></div>
+            </article>
+            <article class="guide-step">
+              <span class="step-num">4</span>
+              <h3>Share a folder or link</h3>
+              <p>Turn on a read-only link anyone can open without signing in, or invite teammates by email as viewers or editors.</p>
+              <div class="step-actions">
+                <button class="btn small" id="guide-share-folder">Share a folder</button>
+                <a class="btn small" href="/builder?share=1" data-sample-share>Share a flow</a>
+              </div>
+            </article>
+          </div>
+        </section>
+      </div>
+
+      <aside class="home-side">
+        <section class="card" id="whats-new-section">
+          <div class="card-head"><h2>What's New</h2><span class="pill" id="whats-new-source"></span></div>
+          <p class="muted small">Updated automatically from the latest commits every time new features are built.</p>
+          <ol class="whats-new" id="whats-new"></ol>
+        </section>
+        <section class="card" id="shared-section">
+          <div class="card-head"><h2>Shared with me</h2></div>
+          <div class="flow-cards" id="shared-cards"></div>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h2>Quick start</h2></div>
+          <ul class="quick-list">
+            <li><a href="/builder?import=text">✨ AI / Text to Flow</a></li>
+            <li><a href="/builder?import=vsdx">⇪ Import Visio (.vsdx)</a></li>
+            <li><a href="/builder?import=repo">⌥ GitHub Repo → DataFlow</a></li>
+            <li><a href="/docs/sample_investments_flow.vsdx" download>⇩ Download sample .vsdx</a></li>
+          </ul>
+        </section>
+      </aside>
+    </div>
+  </main>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <div class="modal-backdrop" id="share-backdrop" hidden>
+    <div class="modal share-modal" role="dialog" aria-modal="true" aria-labelledby="share-title">
+      <div class="import-head"><h3 id="share-title">Share</h3><button class="btn small ghost" id="share-close" aria-label="Close">✕</button></div>
+      <div id="share-body"></div>
+    </div>
+  </div>
+
+  <script src="{{ url_for('static', filename='js/home.js') }}"></script>
+</body>
+</html>

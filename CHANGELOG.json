@@ -1,0 +1,18 @@
+[
+  {
+    "title": "Add Homepage workspace hub with folders, sharing, What's New and guide; GitHub repo to DataFlow builder; free LLM presets",
+    "date": "2026-12-18"
+  },
+  {
+    "title": "Add swimlanes, Visio (.vsdx) import, and AI/Text flow builder",
+    "date": "2026-12-18"
+  },
+  {
+    "title": "Replace real project/vendor names with generic Investments DataFlow example; simplify README quickstart",
+    "date": "2026-12-18"
+  },
+  {
+    "title": "Initial DataFlow scaffold: Flask + graph builder, sub-flows, path highlighting, auth, opt-in telemetry",
+    "date": "2026-12-18"
+  }
+]

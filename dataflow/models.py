@@ -46,6 +46,9 @@ class Flow(db.Model):
     name = db.Column(db.String(200), nullable=False)
     description = db.Column(db.Text, default="")
     owner_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    folder_id = db.Column(db.Integer, db.ForeignKey("folders.id", ondelete="SET NULL"), nullable=True)
+    share_token = db.Column(db.String(64), unique=True, nullable=True)
+    is_shared = db.Column(db.Boolean, default=False)
     parent_flow_id = db.Column(db.Integer, db.ForeignKey("flows.id", ondelete="CASCADE"), nullable=True)
     parent_node_id = db.Column(db.Integer, nullable=True)
     created_at = db.Column(db.DateTime, default=utcnow)
@@ -55,6 +58,7 @@ class Flow(db.Model):
                             foreign_keys="Node.flow_id", lazy="selectin")
     edges = db.relationship("Edge", backref="flow", cascade="all, delete-orphan", lazy="selectin")
     paths = db.relationship("Path", backref="flow", cascade="all, delete-orphan", lazy="selectin")
+    owner = db.relationship("User", foreign_keys=[owner_id])
     children = db.relationship("Flow", backref=db.backref("parent", remote_side=[id]),
                                cascade="all, delete-orphan", foreign_keys=[parent_flow_id])
 
@@ -73,6 +77,9 @@ class Flow(db.Model):
             "description": self.description or "",
             "parent_flow_id": self.parent_flow_id,
             "parent_node_id": self.parent_node_id,
+            "folder_id": self.folder_id,
+            "is_shared": bool(self.is_shared),
+            "share_token": self.share_token if self.is_shared else None,
         }
         if full:
             subflows_by_node = {c.parent_node_id: c.id for c in self.children if c.parent_node_id}
@@ -193,4 +200,58 @@ class TelemetryEvent(db.Model):
             "app_version": self.app_version,
             "install_id": self.install_id,
             "received_at": self.received_at.isoformat() if self.received_at else None,
+        }
+
+
+class Folder(db.Model):
+    """A workspace folder that groups flows on the Homepage."""
+
+    __tablename__ = "folders"
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(200), nullable=False)
+    description = db.Column(db.Text, default="")
+    owner_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    share_token = db.Column(db.String(64), unique=True, nullable=True)
+    is_shared = db.Column(db.Boolean, default=False)
+    created_at = db.Column(db.DateTime, default=utcnow)
+
+    owner = db.relationship("User")
+    flows = db.relationship("Flow", backref="folder", foreign_keys="Flow.folder_id")
+
+    def to_dict(self):
+        top = [f for f in self.flows if not f.parent_flow_id]
+        return {
+            "id": self.id,
+            "name": self.name,
+            "description": self.description or "",
+            "owner_id": self.owner_id,
+            "is_shared": bool(self.is_shared),
+            "share_token": self.share_token if self.is_shared else None,
+            "flow_count": len(top),
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class ShareInvite(db.Model):
+    """Share a folder or flow with a teammate by email (viewer or editor)."""
+
+    __tablename__ = "share_invites"
+
+    id = db.Column(db.Integer, primary_key=True)
+    target_type = db.Column(db.String(10), nullable=False)  # "folder" | "flow"
+    target_id = db.Column(db.Integer, nullable=False)
+    email = db.Column(db.String(255), nullable=False, index=True)
+    role = db.Column(db.String(10), nullable=False, default="viewer")  # "viewer" | "editor"
+    invited_by = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
+    created_at = db.Column(db.DateTime, default=utcnow)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "target_type": self.target_type,
+            "target_id": self.target_id,
+            "email": self.email,
+            "role": self.role,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
         }

@@ -2,6 +2,8 @@
 
 Data moves through a maze of source systems, vendors, warehouses and downstream targets, and it is hard for teams to see who owns which part or how one record travels end to end. DataFlow lets teams draw those data flows as graphs, assign nodes and connections to owners, drill into sub-flows, and highlight a single named end-to-end path through the clutter.
 
+![DataFlow Homepage with folders, flows, What's New and the How it works guide](docs/homepage.png)
+
 ![DataFlow showing the Investments DataFlow in swimlane view with the saved path highlighted](docs/demo.png)
 
 ## Features
@@ -18,6 +20,11 @@ Data moves through a maze of source systems, vendors, warehouses and downstream 
 | Swimlanes: per-node swimlane, Swimlanes toolbar toggle with lane bands and lane layout | ✅ Working |
 | Import Visio `.vsdx` diagrams | ✅ Working |
 | AI / Text to Flow (free built-in parser, optional LLM) | ✅ Working |
+| Homepage / Workspace Hub (default after login): folders, flow cards, Home ↔ Builder switch in the top bar | ✅ Working |
+| Sharing: read-only links for folders and flows (no login needed), email invites (viewer / editor), "Shared with me" | ✅ Working |
+| Automatic "What's New" feed from git history (falls back to `CHANGELOG.json`) | ✅ Working |
+| Interactive "How it works" guide with jump-in action buttons | ✅ Working |
+| GitHub Repo → DataFlow builder (free local analyzer, optional free LLM enhancement) | ✅ Working |
 | Cinematic "GPS" 3D view | 🚧 Stub: 2D storyboard preview + `TODO(gps-3d)` plan for Three.js/WebGL |
 | Export as interactive standalone HTML (Jira embed / sharing) | 🚧 Stub: button + `/api/flows/<id>/export/html` placeholder with `TODO(export)` |
 
@@ -70,6 +77,19 @@ If `DATABASE_URL` is not set, DataFlow keeps using the local SQLite file.
    ```
 4. Restart the app. Until these are set, the login page shows a setup hint and email/password sign-in keeps working.
 
+## Homepage / Workspace Hub
+
+After signing in you land on the **Homepage** (`/`). The **Home** / **Builder** switch in the top bar jumps between the workspace and the Graph Builder (`/builder`).
+
+- **Folders & Flows:** create, rename and delete folders; filter flows by folder; create a new flow inside a folder; move a flow with the *Move* dropdown on its card; click a flow card to open it in the Graph Builder. A default **Investments Demo** folder containing **Investments DataFlow** is seeded automatically. Deleting a folder keeps its flows (they become unfiled).
+- **Share with others:** *⤴ Share* on a folder or flow lets you
+  - enable a **read-only link** (`/shared/flow/<token>` or `/shared/folder/<token>`). Anyone can open it without signing in and explore the interactive graph: highlight paths, toggle swimlanes, zoom and pan, and open sub-flows. Editing is disabled. You can regenerate or disable the link at any time.
+  - **invite by email** as *viewer* or *editor*. When that person signs in with the invited email, the item appears under **Shared with me** on their Homepage. Viewers can only look; editors can modify.
+- **What's New:** `GET /api/whats-new` reads the latest commits with `git log -n 10` at runtime, so every committed feature shows up automatically. Without a `.git` directory (e.g. in a deployed container) it falls back to the committed `CHANGELOG.json`.
+- **How it works:** four quickstart cards: 1) Build or import a flow, 2) Organize with swimlanes & sub-flows, 3) Highlight & save end-to-end paths, 4) Share a folder or link. Their buttons open the sample flow, the `.vsdx` upload, the Repo Analyzer, swimlanes, path highlighting or the share dialog directly.
+
+Database upgrades are automatic: on startup DataFlow adds the new `flows.folder_id`, `flows.share_token` and `flows.is_shared` columns to existing SQLite or PostgreSQL databases.
+
 ## Using the app
 
 - **Build:** *+ Node* adds a node; *⇢ Connect* then click a source node and a target node. Drag nodes to move them. Click a node or connection to edit its name, type, owner, narration or description, or press Delete.
@@ -117,25 +137,32 @@ Describe a flow and DataFlow builds it, lays it out, saves it and opens it. Supp
 
 By default **no API key is needed**: a free built-in local parser handles the text. If you configure an LLM, DataFlow asks it for structured JSON instead, and falls back to the local parser if the call fails. A badge next to the flow name shows whether it was created by the LLM, the local parser, or a Visio import.
 
-Optional LLM configuration (any OpenAI-compatible chat completions API):
+### Free LLM presets
 
-```bash
-# OpenAI, Groq, xAI, ...
-LLM_API_KEY=your-key
-LLM_API_BASE=https://api.openai.com/v1   # optional, this is the default
-LLM_MODEL=gpt-4o-mini                    # optional
+| Option | Settings |
+| --- | --- |
+| **Default (zero setup)** | Built-in local parser & repo analyzer: free, no key, nothing to install |
+| **Ollama (free local LLM)** | `LLM_API_BASE=http://localhost:11434/v1` · `LLM_MODEL=llama3.2` · `LLM_API_KEY=ollama` |
+| **Groq (free cloud tier)** | `LLM_API_BASE=https://api.groq.com/openai/v1` · `LLM_MODEL=llama-3.3-70b-versatile` · `LLM_API_KEY=<your Groq key>` |
+| **OpenRouter (free models)** | `LLM_API_BASE=https://openrouter.ai/api/v1` · `LLM_MODEL=meta-llama/llama-3.3-70b-instruct:free` · `LLM_API_KEY=<your OpenRouter key>` |
 
-# or a free local Ollama server
-LLM_API_KEY=ollama                       # any non-empty value enables the LLM path
-LLM_API_BASE=http://localhost:11434/v1
-LLM_MODEL=llama3.1
-```
+Any other OpenAI-compatible chat completions API works too. Put the settings in `.env` and restart.
 
 API: `POST /api/flows/generate` with `{"name": "...", "prompt": "...", "use_llm": true}`. The response includes `generator` (`llm`, `local` or `local-fallback`).
 
+### From GitHub Repo
+
+Open **Import / AI Build → From GitHub Repo** (or *Build from GitHub repo* on the Homepage), paste `https://github.com/owner/repo` or `owner/repo`, and DataFlow builds how the repository works:
+
+1. It fetches the repo metadata, the recursive file tree and a few small key files (`README.md`, `docker-compose.yml`, `requirements.txt` / `pyproject.toml` / `package.json`, …) from the public GitHub API. Set `GITHUB_TOKEN` to raise the rate limit.
+2. The **free local analyzer** (default, no key) detects real components such as the frontend, backend API, routes, services, workers, pipelines, databases, caches, queues, storage, external integrations and CI/CD. It places them in swimlanes (*Client / UI*, *Application*, *Data & Storage*, *External / Ops*), adds directed connections with narration, and detects the main request / data path.
+3. Optionally tick **Enhance with LLM** to let a configured (free) LLM refine the architecture. Any LLM error falls back to the local analyzer.
+
+API: `POST /api/flows/import/repo` with `{"repo_url": "https://github.com/owner/repo", "name": "...", "use_llm": false}`. The response includes `generator` (`repo-local`, `repo-llm` or `repo-local-fallback`).
+
 ## API overview
 
-All `/api` routes (except the telemetry collector) require a signed-in session.
+All `/api` routes require a signed-in session, except the telemetry collector, `/api/whats-new` and the public `/api/shared/...` read-only endpoints.
 
 | Method | Route | Purpose |
 | --- | --- | --- |
@@ -146,6 +173,18 @@ All `/api` routes (except the telemetry collector) require a signed-in session.
 | POST | `/api/flows/<id>/nodes`, `/api/flows/<id>/edges` | Create node / connection |
 | POST | `/api/flows/import/vsdx` | Create a flow from an uploaded Visio file |
 | POST | `/api/flows/generate` | Create a flow from text (LLM or local parser) |
+| POST | `/api/flows/import/repo` | Build a flow from a public GitHub repository |
+| GET | `/api/workspace` | Homepage data: folders, flows, shared with me |
+| GET / POST | `/api/folders` | List / create folders |
+| GET / PATCH / DELETE | `/api/folders/<id>` | Read, rename, delete a folder (flows are kept) |
+| GET | `/api/shares/<flow or folder>/<id>` | Sharing state (link + invites) |
+| POST | `/api/shares/<flow or folder>/<id>/link` | Enable / disable / regenerate the read-only link (`enabled`, `regenerate`) |
+| POST | `/api/shares/<flow or folder>/<id>/invites` | Invite by email (`email`, `role` = `viewer` / `editor`) |
+| DELETE | `/api/shares/invites/<id>` | Remove an invite |
+| GET | `/api/shared/flow/<token>`, `/api/shared/folder/<token>` | Public read-only data for share links |
+| GET | `/api/whats-new` | Latest changes from git history (or `CHANGELOG.json`) |
+| GET | `/`, `/builder` | Homepage, Graph Builder |
+| GET | `/shared/flow/<token>`, `/shared/folder/<token>` | Public read-only pages (no login) |
 | GET / PATCH / DELETE | `/api/nodes/<id>`, `/api/edges/<id>` | Read, update (incl. `x`/`y`, `owner`), delete |
 | PUT | `/api/flows/<id>/positions` | Bulk save node positions |
 | GET / POST | `/api/nodes/<id>/subflow` | Open or create a node's sub-flow |
@@ -168,12 +207,16 @@ dataflow/
 │   ├── auth.py             # email/password + GitHub OAuth routes
 │   ├── api.py              # JSON API, export stub, telemetry endpoints
 │   ├── seed.py             # demo user + Investments DataFlow example
-│   ├── importers.py        # .vsdx parser, local text parser, optional LLM client
+│   ├── importers.py        # .vsdx parser, local text parser, GitHub repo analyzer, optional LLM client
+│   ├── workspace.py        # folders, sharing (links + email invites), public shares, What's New
+│   ├── access.py           # owner / invited viewer / invited editor access checks
 │   ├── telemetry.py        # anonymous opt-in telemetry
-│   ├── templates/          # login, register, main app
+│   ├── templates/          # login, register, homepage, builder, shared read-only view
 │   └── static/{css,js}/    # styles and the SVG graph front-end
 ├── tests/                  # pytest suite
-├── docs/demo.png           # screenshot
+├── docs/homepage.png       # Homepage screenshot
+├── docs/demo.png           # Graph Builder screenshot
+├── CHANGELOG.json          # What's New fallback when .git is not available
 ├── docs/sample_investments_flow.vsdx  # sample Visio file for import
 ├── tools/make_sample_vsdx.py          # regenerates the sample
 ├── docker-compose.yml      # PostgreSQL 16

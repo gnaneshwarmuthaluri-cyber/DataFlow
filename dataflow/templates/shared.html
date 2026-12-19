@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shared · DataFlow</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/home.css') }}">
+</head>
+<body class="shared-view" data-shared-kind="{{ kind }}" data-shared-token="{{ token }}">
+  <header class="topbar">
+    <div class="brand"><span class="logo">⇄</span> DataFlow <span class="version">v{{ version }}</span></div>
+    <nav class="breadcrumbs" id="breadcrumbs" aria-label="Breadcrumb"></nav>
+    <div class="view-switch" role="tablist">
+      <button class="tab active" id="tab-graph" data-view="graph" role="tab">Graph</button>
+      <button class="tab" id="tab-gps" data-view="gps" role="tab" title="Cinematic GPS view (preview)">GPS 3D <span class="pill">preview</span></button>
+    </div>
+    <div class="spacer"></div>
+    <span class="pill readonly-pill">Read-only shared view</span>
+    <a class="btn ghost" href="/login">Sign in to DataFlow</a>
+  </header>
+
+  <div class="layout">
+    <!-- Left sidebar: flows, saved paths -->
+    <aside class="sidebar left">
+      <section id="shared-folder-section" hidden>
+        <div class="section-head"><h2 id="shared-folder-name">Shared folder</h2></div>
+        <p class="muted small" id="shared-folder-desc"></p>
+        <ul class="list" id="shared-flow-list"></ul>
+      </section>
+      <section>
+        <div class="section-head"><h2>Saved paths</h2></div>
+        <ul class="list" id="path-list"></ul>
+        <p class="muted small" id="path-empty">No saved paths yet.</p>
+      </section>
+      <section>
+        <div class="section-head"><h2>Sub-flows</h2></div>
+        <ul class="list" id="subflow-list"></ul>
+        <p class="muted small" id="subflow-empty">No sub-flows.</p>
+      </section>
+      <p class="muted small" style="padding:0 4px">Shared read-only. Use <b>✦ Path</b> to highlight routes, <b>▤ Swimlanes</b> to group by lane, and scroll / drag to zoom and pan.</p>
+    </aside>
+
+    <!-- Canvas -->
+    <main class="canvas-wrap" id="canvas-wrap">
+      <div class="toolbar" id="toolbar">
+        
+        <div class="tool-group">
+          <button class="btn accent" id="btn-path" title="Highlight an end-to-end path">✦ Path</button>
+          <button class="btn" id="btn-clear-path" hidden>Clear highlight</button>
+        </div>
+        <div class="tool-group" id="group-toggles" aria-label="Show or hide groups">
+          <span class="tool-label">Groups</span>
+          <button class="chip toggle on" data-type="source"><i class="dot source"></i>Sources</button>
+          <button class="chip toggle on" data-type="vendor"><i class="dot vendor"></i>Vendors</button>
+          <button class="chip toggle on" data-type="warehouse"><i class="dot warehouse"></i>Warehouses</button>
+          <button class="chip toggle on" data-type="downstream"><i class="dot downstream"></i>Downstreams</button>
+        </div>
+        <div class="tool-group">
+          <button class="btn" id="btn-swimlanes" aria-pressed="false" title="Arrange nodes into horizontal swimlanes">▤ Swimlanes</button>
+        </div>
+        <div class="tool-group">
+          <label class="tool-label" for="owner-filter">Owner</label>
+          <select id="owner-filter"><option value="">All owners</option></select>
+        </div>
+        
+      </div>
+
+      <div class="mode-banner" id="mode-banner" hidden></div>
+
+      <svg id="canvas" class="canvas" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+            <circle cx="1" cy="1" r="1" fill="#1f2a44"/>
+          </pattern>
+          <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/>
+          </marker>
+          <marker id="arrow-hl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="#fbbf24"/>
+          </marker>
+          <marker id="arrow-sel" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="#38bdf8"/>
+          </marker>
+          <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+            <feGaussianBlur stdDeviation="4" result="b"/>
+            <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+          </filter>
+        </defs>
+        <rect id="grid-bg" width="100%" height="100%" fill="url(#grid)"/>
+        <g id="viewport">
+          <g id="layer-groups"></g>
+          <g id="layer-edges"></g>
+          <g id="layer-nodes"></g>
+        </g>
+      </svg>
+
+      <div class="legend" id="legend">
+        <span><i class="dot source"></i>Source</span>
+        <span><i class="dot vendor"></i>Vendor</span>
+        <span><i class="dot warehouse"></i>Warehouse</span>
+        <span><i class="dot downstream"></i>Downstream</span>
+        <span><i class="line-hl"></i>Highlighted path</span>
+      </div>
+
+      <div class="zoom-controls" id="zoom-controls">
+        <button class="btn icon" id="btn-zoom-in" title="Zoom in">+</button>
+        <span id="zoom-level">100%</span>
+        <button class="btn icon" id="btn-zoom-out" title="Zoom out">−</button>
+        <button class="btn icon" id="btn-zoom-fit" title="Fit to view">⤢</button>
+      </div>
+
+      <!-- Cinematic GPS 3D view (stub) -->
+      <section class="gps-view" id="gps-view" hidden>
+        <!--
+          TODO(gps-3d): Implement the cinematic "GPS" viewpoint with Three.js / WebGL.
+            1. Load three.js (vendored under static/vendor/ to keep exports offline-friendly).
+            2. Lay the flow out as a 3D "road": each node becomes a waypoint/landmark mesh
+               (positioned along a spline through the saved path's node_ids), coloured by system_type.
+            3. Add a perspective camera that follows the route like a GPS navigation view,
+               animating smoothly between waypoints (e.g. GSAP or a tween on camera.position
+               and camera.lookAt with easing), pausing briefly at each node.
+            4. At each stop, show the node's narration text as a caption/subtitle overlay,
+               e.g. "Investment order is getting booked" at Portfolio Ops, "Now entering Custodian Bank" at Custodian Bank.
+               The narration field already exists on nodes (see dataflow/models.py and seed data).
+            5. Controls: play / pause / next / previous step, speed, and a step timeline.
+            6. Optional: narrate with the Web Speech API (speechSynthesis) using node.narration.
+            7. Fall back to this 2D storyboard when WebGL is unavailable.
+          The storyboard below is a working 2D preview of the step-by-step journey.
+        -->
+        <div class="gps-header">
+          <h2>Cinematic “GPS” view</h2>
+          <span class="pill">stub · coming soon</span>
+        </div>
+        <p class="muted">A 3D, step-by-step animated journey along a saved path, with camera transitions and narration at each stop. Below is a 2D storyboard preview built from each node's narration.</p>
+        <div class="gps-controls">
+          <label for="gps-path">Path</label>
+          <select id="gps-path"></select>
+          <button class="btn" id="gps-prev">◀ Prev</button>
+          <button class="btn accent" id="gps-play">▶ Play</button>
+          <button class="btn" id="gps-next">Next ▶</button>
+        </div>
+        <div class="gps-stage" id="gps-stage">
+          <div class="gps-road" id="gps-road"></div>
+          <div class="gps-narration" id="gps-narration">Select a path to preview the journey.</div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Right inspector -->
+    <aside class="sidebar right" id="inspector">
+      <div id="inspector-empty" class="inspector-empty">
+        <h2>Details</h2>
+        <p class="muted">Select a node or connection to see its details, or drill into a sub-flow.</p>
+        <dl class="flow-meta" id="flow-meta"></dl>
+      </div>
+      <div id="inspector-node" hidden></div>
+      <div id="inspector-edge" hidden></div>
+    </aside>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <!-- Generic modal -->
+  <div class="modal-backdrop" id="modal-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true">
+      <h3 id="modal-title"></h3>
+      <div id="modal-body"></div>
+      <div class="modal-actions">
+        <button class="btn" id="modal-cancel">Cancel</button>
+        <button class="btn accent" id="modal-ok">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Import / AI Build modal -->
+  <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>

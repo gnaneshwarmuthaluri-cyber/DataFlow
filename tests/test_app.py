@@ -293,5 +293,5 @@ def test_export_html_stub(demo, main_flow):
 
 
 def test_gps_view_markup_present(demo):
-    html = demo.get("/").get_data(as_text=True)
+    html = demo.get("/builder").get_data(as_text=True)
     assert "gps-view" in html and "TODO(gps-3d)" in html

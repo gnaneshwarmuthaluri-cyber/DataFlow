@@ -59,7 +59,7 @@ def test_swimlane_migration_adds_column(tmp_path):
 
 
 def test_swimlane_ui_present(demo):
-    html = demo.get("/").get_data(as_text=True)
+    html = demo.get("/builder").get_data(as_text=True)
     assert 'id="btn-swimlanes"' in html
     assert 'id="btn-import"' in html and 'id="import-backdrop"' in html
 

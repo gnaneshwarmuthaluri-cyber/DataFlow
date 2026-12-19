@@ -1,6 +1,6 @@
 """Seed data: demo user and the Investments DataFlow example."""
 from .extensions import db
-from .models import Edge, Flow, Node, Path, User
+from .models import Edge, Flow, Folder, Node, Path, User
 
 DEMO_EMAIL = "demo@dataflow.dev"
 DEMO_PASSWORD = "dataflow123"
@@ -140,7 +140,28 @@ def seed_demo_flow(user):
     return main
 
 
+DEFAULT_FOLDER = "Investments Demo"
+
+
+def seed_default_folder(user):
+    """Put the demo Investments DataFlow into a default 'Investments Demo' folder."""
+    folder = Folder.query.filter_by(owner_id=user.id, name=DEFAULT_FOLDER).first()
+    demo = Flow.query.filter_by(owner_id=user.id, name="Investments DataFlow", parent_flow_id=None).first()
+    if folder is None:
+        if demo is None or demo.folder_id is not None:
+            return None
+        folder = Folder(name=DEFAULT_FOLDER, owner_id=user.id,
+                        description="Sample workspace with the Investments DataFlow example.")
+        db.session.add(folder)
+        db.session.flush()
+    if demo is not None and demo.folder_id is None:
+        demo.folder_id = folder.id
+    db.session.commit()
+    return folder
+
+
 def seed_all():
     user = get_or_create_demo_user()
     seed_demo_flow(user)
+    seed_default_folder(user)
     return user

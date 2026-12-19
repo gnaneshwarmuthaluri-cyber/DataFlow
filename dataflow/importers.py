@@ -520,3 +520,318 @@ def _parse_page(root):
             n["x"] = round(ORIGIN_X + (n["cx"] - n["w"] / 2 - min_left) * scale)
             n["y"] = round(ORIGIN_Y + (max_top - (n["cy"] + n["h"] / 2)) * scale)
     return {"nodes": nodes, "edges": edges}
+
+
+
+# ======================================================= GitHub repo analyzer
+REPO_RE = re.compile(
+    r"^(?:(?:https?://)?(?:www\.)?github\.com/|git@github\.com:)?"
+    r"(?P<owner>[A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/(?P<repo>[A-Za-z0-9._-]{1,100}?)/?(?:\.git)?/?$"
+)
+GITHUB_API = "https://api.github.com"
+
+LANE_CLIENT = "Client / UI"
+LANE_APP = "Application"
+LANE_DATA = "Data & Storage"
+LANE_EXT = "External / Ops"
+
+KEY_FILES = ("readme.md", "docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml",
+             "requirements.txt", "pyproject.toml", "package.json", "go.mod", "pom.xml", "gemfile",
+             "cargo.toml", "dockerfile")
+MAX_KEY_FILE_BYTES = 60_000
+SKIP_DIRS = {"examples", "example", "tests", "test", "docs", "doc", "samples", "benchmarks", "fixtures"}
+
+
+def parse_repo_url(repo_url):
+    text = (repo_url or "").strip()
+    text = re.sub(r"[?#].*$", "", text)
+    m = REPO_RE.match(text)
+    if not m or m.group("repo") in (".", ".."):
+        raise ImportError_("Enter a GitHub repository as https://github.com/owner/repo or owner/repo")
+    repo = m.group("repo")
+    if repo.endswith(".git"):
+        repo = repo[:-4]
+    return m.group("owner"), repo
+
+
+def _gh_headers(raw=False):
+    headers = {"Accept": "application/vnd.github.raw+json" if raw else "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "DataFlow-repo-analyzer"}
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    return headers
+
+
+def fetch_repo(owner, repo, timeout=15):
+    """Fetch public repo metadata, the recursive file tree and a few small key files."""
+    try:
+        meta_resp = requests.get("%s/repos/%s/%s" % (GITHUB_API, owner, repo), headers=_gh_headers(), timeout=timeout)
+    except requests.RequestException as exc:
+        raise ImportError_("Could not reach GitHub: %s" % exc.__class__.__name__)
+    if meta_resp.status_code == 404:
+        raise ImportError_("Repository %s/%s was not found (is it public?)" % (owner, repo))
+    if meta_resp.status_code in (403, 429):
+        raise ImportError_("GitHub API rate limit reached. Try again later or set GITHUB_TOKEN.")
+    if meta_resp.status_code >= 400:
+        raise ImportError_("GitHub returned HTTP %s for %s/%s" % (meta_resp.status_code, owner, repo))
+    meta = meta_resp.json()
+    branch = meta.get("default_branch") or "main"
+    files = []
+    try:
+        tree_resp = requests.get("%s/repos/%s/%s/git/trees/%s" % (GITHUB_API, owner, repo, branch),
+                                 params={"recursive": "1"}, headers=_gh_headers(), timeout=timeout)
+        if tree_resp.ok:
+            files = [t["path"] for t in tree_resp.json().get("tree", []) if t.get("type") == "blob"]
+    except (requests.RequestException, ValueError, KeyError):
+        files = []
+
+    contents = {}
+    candidates = []
+    for path in files:
+        base = path.rsplit("/", 1)[-1].lower()
+        depth = path.count("/")
+        top = path.split("/", 1)[0].lower()
+        if top in SKIP_DIRS:
+            continue
+        if base in KEY_FILES and depth <= 1:
+            candidates.append((KEY_FILES.index(base), depth, path))
+    candidates.sort()
+    for _, _, path in candidates[:6]:
+        try:
+            r = requests.get("%s/repos/%s/%s/contents/%s" % (GITHUB_API, owner, repo, path),
+                             params={"ref": branch}, headers=_gh_headers(raw=True), timeout=timeout)
+            if r.ok:
+                contents[path] = r.text[:MAX_KEY_FILE_BYTES]
+        except requests.RequestException:
+            continue
+    return {
+        "owner": owner,
+        "repo": repo,
+        "full_name": meta.get("full_name") or "%s/%s" % (owner, repo),
+        "description": meta.get("description") or "",
+        "language": meta.get("language") or "",
+        "topics": meta.get("topics") or [],
+        "default_branch": branch,
+        "html_url": meta.get("html_url") or "https://github.com/%s/%s" % (owner, repo),
+        "files": files,
+        "contents": contents,
+    }
+
+
+def _has(paths_lower, *patterns):
+    return any(re.search(p, f) for f in paths_lower for p in patterns)
+
+
+def _first_match(files, *patterns):
+    for p in patterns:
+        for f in files:
+            if re.search(p, f.lower()):
+                return f
+    return None
+
+
+def analyze_repo_locally(info):
+    """Free, offline heuristic: detect architecture components from the file tree and manifests."""
+    files = info.get("files") or []
+    core = [f for f in files if f.split("/", 1)[0].lower() not in SKIP_DIRS]
+    fl = [f.lower() for f in core]
+    blobs = "\n".join(t for p, t in (info.get("contents") or {}).items()
+                      if p.split("/", 1)[0].lower() not in SKIP_DIRS
+                      and not p.lower().endswith("readme.md")).lower()
+    manifest = blobs + "\n" + "\n".join(fl)
+    lang = (info.get("language") or "").lower()
+    name = info.get("full_name") or info.get("repo") or "repository"
+
+    def dep(*words):
+        return any(re.search(r"(^|[^a-z0-9])" + re.escape(w) + r"([^a-z0-9]|$)", manifest) for w in words)
+
+    nodes, edges = [], []
+
+    def add(n, lane, st, narration, desc=""):
+        if n not in [x["name"] for x in nodes]:
+            nodes.append({"name": n, "swimlane": lane, "system_type": st, "narration": narration,
+                          "description": desc})
+        return n
+
+    def link(a, b, label=""):
+        if a and b and a != b:
+            edges.append({"source": a, "target": b, "label": label})
+
+    # ---- client / UI
+    has_frontend_dir = _has(fl, r"^(frontend|client|web|ui|webapp|web-app|apps/web)/")
+    has_templates = _has(fl, r"(^|/)templates/.*\.html$", r"\.jsx$", r"\.tsx$", r"\.vue$", r"\.svelte$")
+    has_spa = dep("react", "vue", "svelte", "next", "angular", "@angular/core", "vite")
+    is_web_framework = dep("flask", "django", "fastapi", "express", "rails", "spring-boot", "gin-gonic", "starlette")
+    ui = None
+    if has_frontend_dir or has_spa:
+        fw = next((w for w in ("Next.js", "React", "Vue", "Svelte", "Angular")
+                   if dep(w.lower().replace(".js", ""))), "Web")
+        ui = add("%s Frontend" % fw if fw != "Web" else "Web Frontend", LANE_CLIENT, "source",
+                 "Users interact with the %s frontend" % fw)
+    elif has_templates or is_web_framework:
+        ui = add("Web Browser / UI", LANE_CLIENT, "source", "Users open the web UI in a browser")
+    elif _has(fl, r"(^|/)(cli|cmd|commands)/", r"__main__\.py$", r"(^|/)cli\.py$"):
+        ui = add("CLI / Users", LANE_CLIENT, "source", "Users run commands or scripts")
+    else:
+        ui = add("Users / Callers", LANE_CLIENT, "source", "Users or other systems call the project")
+
+    # ---- application
+    entry = _first_match(files, r"^(app|main|server|manage|wsgi|asgi|run)\.py$", r"^src/(main|index|server|app)\.(js|ts)$",
+                         r"^(server|index|app)\.(js|ts)$", r"^cmd/[^/]+/main\.go$", r"^main\.go$")
+    backend = None
+    if is_web_framework or entry or _has(fl, r"(^|/)(routes|views|controllers|api|routers|endpoints|handlers)/"):
+        fw = next((label for key, label in (("flask", "Flask"), ("fastapi", "FastAPI"), ("django", "Django"),
+                                             ("express", "Express"), ("rails", "Rails"), ("spring-boot", "Spring"),
+                                             ("starlette", "Starlette")) if dep(key)), None)
+        if not fw:
+            fw = {"python": "Python", "javascript": "Node.js", "typescript": "Node.js", "go": "Go",
+                  "java": "Java", "ruby": "Ruby", "rust": "Rust"}.get(lang, "")
+        backend = add(("Backend API (%s)" % fw) if fw else "Backend / Application", LANE_APP, "vendor",
+                      "Incoming requests reach the application entrypoint%s" % (" (%s)" % entry if entry else ""))
+    else:
+        backend = add("%s Application" % (lang.title() if lang else "Core"), LANE_APP, "vendor",
+                      "The application code processes the input")
+    link(ui, backend, "HTTP requests" if backend.startswith("Backend") else "input")
+
+    layers = []
+    if _has(fl, r"(^|/)(routes|views|controllers|routers|endpoints|handlers|urls\.py|api)/"):
+        layers.append(add("Routes / API Endpoints", LANE_APP, "vendor", "Routes dispatch each request to the right handler"))
+    if _has(fl, r"(^|/)(services|service|core|domain|usecases|use_cases|logic|lib)/") :
+        layers.append(add("Services / Business Logic", LANE_APP, "vendor", "Business logic transforms and validates the data"))
+    if _has(fl, r"(^|/)(models|schemas|repositories|repository|dao|db|database)/", r"(^|/)models\.py$"):
+        layers.append(add("Data Models / ORM", LANE_APP, "warehouse", "Models map application data to storage"))
+    prev = backend
+    for layer in layers:
+        link(prev, layer, "")
+        prev = layer
+
+    workers = None
+    if dep("celery", "rq", "bullmq", "bull", "sidekiq", "dramatiq") or _has(fl, r"(^|/)(workers?|tasks|jobs|queues?)/"):
+        workers = add("Background Workers / Jobs", LANE_APP, "vendor", "Long-running work is processed asynchronously")
+        link(backend, workers, "enqueue jobs")
+
+    pipeline = None
+    if _has(fl, r"(^|/)(pipelines?|etl|ingest|ingestion|dags)/") or dep("airflow", "dagster", "prefect", "luigi"):
+        pipeline = add("Data Pipeline / ETL", LANE_APP, "warehouse", "Pipelines ingest, clean and load data")
+        link(prev, pipeline, "batch data")
+
+    ml = None
+    if dep("torch", "tensorflow", "scikit-learn", "sklearn", "transformers", "openai", "langchain", "llama-index") \
+            or _has(fl, r"^(ml|training)/|\.(onnx|safetensors)$"):
+        ml = add("ML / AI Component", LANE_APP, "vendor", "Models score, classify or generate results")
+        link(prev, ml, "features / prompts")
+
+    # ---- data & storage
+    stores = []
+    db_kind = next((label for key, label in (("postgres", "PostgreSQL"), ("psycopg", "PostgreSQL"), ("pg", "PostgreSQL"),
+                                             ("mysql", "MySQL"), ("mariadb", "MariaDB"), ("mongodb", "MongoDB"),
+                                             ("mongoose", "MongoDB"), ("sqlite", "SQLite"), ("elasticsearch", "Elasticsearch"))
+                    if dep(key)), None)
+    if db_kind or _has(fl, r"\.sqlite3?$", r"(^|/)migrations/") or dep("sqlalchemy", "prisma", "sequelize", "typeorm", "django"):
+        stores.append(add("%s Database" % (db_kind or "Application"), LANE_DATA, "warehouse",
+                          "Application data is stored and queried here"))
+    if dep("redis", "memcached", "ioredis"):
+        stores.append(add("Cache (Redis)" if dep("redis", "ioredis") else "Cache (Memcached)", LANE_DATA, "warehouse",
+                          "Frequently used data and queues are cached"))
+    if dep("kafka", "rabbitmq", "pika", "amqp", "nats"):
+        stores.append(add("Message Queue / Stream", LANE_DATA, "warehouse", "Events are buffered between producers and consumers"))
+    if dep("boto3", "minio", "google-cloud-storage", "azure-storage-blob") or _has(fl, r"^(uploads?|storage|media)/"):
+        stores.append(add("File / Object Storage", LANE_DATA, "warehouse", "Files and artifacts are stored"))
+    writer = pipeline or prev
+    for s in stores:
+        link(writer if s.startswith("Message") is False else (workers or backend), s, "read / write")
+    if workers and stores and stores[0] != writer:
+        link(workers, stores[0], "")
+
+    # ---- external / ops
+    externals = []
+    if _has(fl, r"(^|/)(clients?|integrations?|connectors?|adapters?|providers?)/") or dep("requests", "axios", "httpx"):
+        externals.append(add("External APIs / Integrations", LANE_EXT, "downstream", "The app calls third-party services"))
+    if ml and dep("openai", "langchain", "llama-index"):
+        externals.append(add("LLM Provider API", LANE_EXT, "downstream", "Prompts are sent to an LLM endpoint"))
+    if _has(fl, r"^\.github/workflows/", r"^\.gitlab-ci\.yml$", r"^jenkinsfile$"):
+        externals.append(add("CI/CD Pipelines", LANE_EXT, "downstream", "Every push is built and tested automatically"))
+    if _has(fl, r"(^|/)dockerfile$", r"^docker-compose\.ya?ml$", r"^compose\.ya?ml$", r"(^|/)(k8s|helm|deploy|infra|terraform)/"):
+        externals.append(add("Containers / Deployment", LANE_EXT, "downstream", "The app is packaged and deployed"))
+    for x in externals:
+        if x == "External APIs / Integrations" or x == "LLM Provider API":
+            link(ml if x == "LLM Provider API" else prev, x, "API calls")
+        elif x == "CI/CD Pipelines":
+            link(x, "Containers / Deployment" if "Containers / Deployment" in externals else backend, "build & test")
+        else:
+            link(x, backend, "runs")
+
+    # outputs back to the user
+    if ui and backend:
+        link(prev if prev != backend or not layers else prev, ui, "responses / results")
+
+    # results flow back to the caller from the last processing/storage step
+    last = stores[0] if stores else (pipeline or (layers[-1] if layers else backend))
+    if last != ui:
+        link(last, ui, "responses / results")
+
+    # ---- main path: UI -> backend -> layers -> storage -> external -> back to UI
+    chain = [ui, backend] + layers
+    for tail in (pipeline, stores[0] if stores else None, ext_api_name(externals)):
+        if tail and tail not in chain:
+            chain.append(tail)
+    if ui not in chain[1:]:
+        chain.append(ui)
+    pairset = {(e["source"], e["target"]) for e in edges}
+    # drop optional middle steps that are not directly connected, keeping the chain walkable
+    pruned = [chain[0]]
+    for x in chain[1:]:
+        if (pruned[-1], x) in pairset:
+            pruned.append(x)
+    chain = pruned
+    paths = []
+    if len(chain) >= 3 and all((x, y) in pairset for x, y in zip(chain, chain[1:])):
+        paths.append({"name": "Main request / data path", "nodes": chain})
+    desc = "Auto-generated from GitHub repository %s" % name
+    if info.get("description"):
+        desc += ": " + info["description"]
+    return {"nodes": nodes, "edges": edges, "paths": paths, "description": desc}
+
+
+def ext_api_name(externals):
+    return "External APIs / Integrations" if "External APIs / Integrations" in externals else None
+
+
+def repo_summary_for_llm(info, local_spec):
+    files = info.get("files") or []
+    readme = ""
+    for path, text in (info.get("contents") or {}).items():
+        if path.lower().endswith("readme.md"):
+            readme = text[:4000]
+    detected = ", ".join(n["name"] for n in local_spec["nodes"])
+    return (
+        "Repository: %s\nDescription: %s\nPrimary language: %s\nTopics: %s\n\n"
+        "Files (%d total, first 300):\n%s\n\nDetected components (heuristic): %s\n\nREADME excerpt:\n%s\n\n"
+        "Describe how this repository works as a data/request flow: components as nodes with swimlanes "
+        "chosen from 'Client / UI', 'Application', 'Data & Storage', 'External / Ops', directed edges, "
+        "short narration per node, and the main request/data path."
+        % (info.get("full_name"), info.get("description"), info.get("language"), ", ".join(info.get("topics") or []),
+           len(files), "\n".join(files[:300]), detected, readme)
+    )
+
+
+def analyze_github_repo(repo_url, use_llm=False, fetch=None):
+    """Return (spec, generator, info). generator: 'repo-local', 'repo-llm', 'repo-local-fallback'."""
+    owner, repo = parse_repo_url(repo_url)
+    info = (fetch or fetch_repo)(owner, repo)
+    local = analyze_repo_locally(info)
+    generator = "repo-local"
+    spec = local
+    if use_llm and llm_configured():
+        try:
+            llm_spec = generate_with_llm(repo_summary_for_llm(info, local))
+            if not llm_spec.get("paths") and local.get("paths"):
+                pass
+            spec = llm_spec
+            generator = "repo-llm"
+        except (requests.RequestException, ImportError_, KeyError, ValueError, json.JSONDecodeError):
+            generator = "repo-local-fallback"
+    out = finalize(spec)
+    out["description"] = local.get("description", "")
+    return out, generator, info

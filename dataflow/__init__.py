@@ -80,11 +80,26 @@ def create_app(test_config=None):
     from .auth import auth_bp
     app.register_blueprint(auth_bp)
     app.register_blueprint(api_bp)
+    from .workspace import workspace_bp
+    app.register_blueprint(workspace_bp)
 
     @app.get("/")
     @login_required
     def index():
+        return render_template("home.html", user=current_user, version=__version__)
+
+    @app.get("/builder")
+    @login_required
+    def builder():
         return render_template("index.html", user=current_user, version=__version__)
+
+    @app.get("/shared/flow/<token>")
+    def shared_flow_page(token):
+        return render_template("shared.html", kind="flow", token=token, version=__version__)
+
+    @app.get("/shared/folder/<token>")
+    def shared_folder_page(token):
+        return render_template("shared.html", kind="folder", token=token, version=__version__)
 
     @app.get("/docs/<path:filename>")
     def docs_file(filename):
@@ -122,3 +137,14 @@ def _migrate_schema():
     if "swimlane" not in columns:
         with db.engine.begin() as conn:
             conn.execute(text("ALTER TABLE nodes ADD COLUMN swimlane VARCHAR(120) DEFAULT ''"))
+    if "flows" in inspector.get_table_names():
+        flow_cols = {c["name"] for c in inspector.get_columns("flows")}
+        additions = {
+            "folder_id": "INTEGER",
+            "share_token": "VARCHAR(64)",
+            "is_shared": "BOOLEAN DEFAULT FALSE",
+        }
+        for col, ddl in additions.items():
+            if col not in flow_cols:
+                with db.engine.begin() as conn:
+                    conn.execute(text("ALTER TABLE flows ADD COLUMN %s %s" % (col, ddl)))

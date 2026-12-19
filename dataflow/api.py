@@ -9,7 +9,8 @@ from flask_login import current_user, login_required
 
 from . import importers, telemetry
 from .extensions import db
-from .models import SYSTEM_TYPES, Edge, Flow, Node, Path, TelemetryEvent
+from . import access
+from .models import SYSTEM_TYPES, Edge, Flow, Folder, Node, Path, TelemetryEvent
 
 api_bp = Blueprint("api", __name__, url_prefix="/api")
 
@@ -23,31 +24,49 @@ def _error(message, status=400):
     return jsonify({"error": message}), status
 
 
-def _get_flow(flow_id):
-    flow = db.session.get(Flow, flow_id)
-    if flow is None or flow.owner_id != current_user.id:
+WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def _check(flow, write=None):
+    role = access.flow_role(flow)
+    if not access.can_read(role):
         abort(404)
+    if write is None:
+        write = request.method in WRITE_METHODS and not (request.endpoint or "").endswith("export_html")
+    if write and not access.can_write(role):
+        abort(403, description="You have view-only access to this flow")
+    return role
+
+
+def _get_flow(flow_id, write=None):
+    flow = db.session.get(Flow, flow_id)
+    if flow is None:
+        abort(404)
+    _check(flow, write)
     return flow
 
 
 def _get_node(node_id):
     node = db.session.get(Node, node_id)
-    if node is None or node.flow.owner_id != current_user.id:
+    if node is None:
         abort(404)
+    _check(node.flow)
     return node
 
 
 def _get_edge(edge_id):
     edge = db.session.get(Edge, edge_id)
-    if edge is None or edge.flow.owner_id != current_user.id:
+    if edge is None:
         abort(404)
+    _check(edge.flow)
     return edge
 
 
 def _get_path(path_id):
     path = db.session.get(Path, path_id)
-    if path is None or path.flow.owner_id != current_user.id:
+    if path is None:
         abort(404)
+    _check(path.flow)
     return path
 
 
@@ -198,7 +217,13 @@ def create_flow():
             if node.flow_id != parent.id:
                 return _error("parent_node_id must belong to the parent flow")
             parent_node_id = node.id
+    folder_id = data.get("folder_id") or None
+    if folder_id:
+        folder = db.session.get(Folder, int(folder_id))
+        if folder is None or folder.owner_id != current_user.id:
+            return _error("Folder not found", 404)
     flow = Flow(name=name, description=data.get("description") or "", owner_id=current_user.id,
+                folder_id=int(folder_id) if folder_id else None,
                 parent_flow_id=parent_flow_id, parent_node_id=parent_node_id)
     db.session.add(flow)
     db.session.commit()
@@ -210,6 +235,7 @@ def create_flow():
 def get_flow(flow_id):
     flow = _get_flow(flow_id)
     data = flow.to_dict(full=True)
+    data["access"] = access.flow_role(flow)
     owner = request.args.get("owner")
     if owner:
         # Filter by assigned team member: keep owned nodes/edges and nodes touched by owned edges.
@@ -236,6 +262,17 @@ def update_flow(flow_id):
         flow.name = name
     if "description" in data:
         flow.description = data.get("description") or ""
+    if "folder_id" in data:
+        if flow.owner_id != current_user.id:
+            return _error("Only the flow owner can move it between folders", 403)
+        fid = data.get("folder_id")
+        if fid in (None, "", 0):
+            flow.folder_id = None
+        else:
+            folder = db.session.get(Folder, int(fid))
+            if folder is None or folder.owner_id != current_user.id:
+                return _error("Folder not found", 404)
+            flow.folder_id = folder.id
     db.session.commit()
     return jsonify(flow.to_dict(full=True))
 
@@ -251,6 +288,8 @@ def _delete_flow_tree(flow):
 @login_required
 def delete_flow(flow_id):
     flow = _get_flow(flow_id)
+    if flow.owner_id != current_user.id:
+        return _error("Only the flow owner can delete it", 403)
     _delete_flow_tree(flow)
     db.session.commit()
     return jsonify({"ok": True})
@@ -367,7 +406,7 @@ def create_or_open_subflow(node_id):
     created = False
     if sub is None:
         name = (_body().get("name") or f"{node.name} (sub-flow)").strip()
-        sub = Flow(name=name, owner_id=current_user.id, parent_flow_id=node.flow_id,
+        sub = Flow(name=name, owner_id=node.flow.owner_id, parent_flow_id=node.flow_id,
                    parent_node_id=node.id,
                    description=f"Sub-flow of {node.name}")
         db.session.add(sub)
@@ -613,9 +652,12 @@ def telemetry_ping():
 
 
 # ------------------------------------------------ import / AI flow builder
-def _persist_spec(spec, name, description=""):
+def _persist_spec(spec, name, description="", folder_id=None):
     """Create a Flow (with nodes, edges and paths) from a normalized import spec."""
-    flow = Flow(name=name, description=description, owner_id=current_user.id)
+    if folder_id:
+        folder = db.session.get(Folder, int(folder_id))
+        folder_id = folder.id if folder is not None and folder.owner_id == current_user.id else None
+    flow = Flow(name=name, description=description, owner_id=current_user.id, folder_id=folder_id)
     db.session.add(flow)
     db.session.flush()
     by_name = {}
@@ -699,3 +741,28 @@ def generate_status():
     cfg = importers.llm_config()
     return jsonify({"llm_configured": importers.llm_configured(),
                     "llm_model": cfg["model"] if importers.llm_configured() else None})
+
+
+@api_bp.post("/flows/import/repo")
+@login_required
+def import_repo():
+    """Build a flow from a public GitHub repository: {"repo_url", "name", "use_llm", "folder_id"}."""
+    data = _body()
+    repo_url = (data.get("repo_url") or "").strip()
+    if not repo_url:
+        return _error("repo_url is required")
+    use_llm = data.get("use_llm", False)
+    if isinstance(use_llm, str):
+        use_llm = use_llm.strip().lower() in ("1", "true", "yes", "on")
+    try:
+        spec, generator, info = importers.analyze_github_repo(repo_url, use_llm=bool(use_llm))
+    except importers.ImportError_ as exc:
+        return _error(str(exc))
+    name = (data.get("name") or "").strip() or ("%s DataFlow" % info["full_name"])
+    flow = _persist_spec(spec, name[:200], spec.get("description") or ("Auto-generated from " + info["html_url"]),
+                         folder_id=data.get("folder_id"))
+    result = flow.to_dict(full=True)
+    result["generator"] = generator
+    result["repo"] = {k: info.get(k) for k in ("full_name", "description", "language", "default_branch", "html_url")}
+    result["repo"]["file_count"] = len(info.get("files") or [])
+    return jsonify(result), 201
