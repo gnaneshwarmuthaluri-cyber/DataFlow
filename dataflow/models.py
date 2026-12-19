@@ -86,6 +86,7 @@ class Flow(db.Model):
             data["breadcrumbs"] = self.breadcrumbs()
             owners = {n.owner for n in self.nodes if n.owner} | {e.owner for e in self.edges if e.owner}
             data["owners"] = sorted(owners)
+            data["swimlanes"] = sorted({n.swimlane for n in self.nodes if n.swimlane})
         return data
 
 
@@ -101,6 +102,8 @@ class Node(db.Model):
     narration = db.Column(db.String(300), default="")
     # Team member responsible for this node (sub-flow assignment).
     owner = db.Column(db.String(120), default="")
+    # Horizontal swimlane (team / domain row) this node belongs to, e.g. "Front Office".
+    swimlane = db.Column(db.String(120), default="")
     x = db.Column(db.Float, default=0.0)
     y = db.Column(db.Float, default=0.0)
 
@@ -113,6 +116,7 @@ class Node(db.Model):
             "description": self.description or "",
             "narration": self.narration or "",
             "owner": self.owner or "",
+            "swimlane": self.swimlane or "",
             "x": self.x,
             "y": self.y,
             "subflow_id": subflow_id,

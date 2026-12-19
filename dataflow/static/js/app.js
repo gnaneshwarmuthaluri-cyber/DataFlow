@@ -19,6 +19,9 @@
     connectFrom: null,
     pathDraft: { nodes: [], edges: [] },
     viewpoint: "graph",
+    swimlanes: false,      // swimlane view toggle
+    laneLayout: null,      // computed lane bands while swimlane view is on
+    generatorBadge: {},    // flow id -> "llm" | "local" | "vsdx" | "local-fallback"
   };
 
   const $ = (sel) => document.querySelector(sel);
@@ -179,6 +182,11 @@
       if (i > 0) bc.insertAdjacentHTML("beforeend", "<span>›</span>");
       if (i === arr.length - 1) {
         bc.insertAdjacentHTML("beforeend", `<span class="current">${esc(b.name)}</span>`);
+        const gen = state.generatorBadge[b.id];
+        if (gen) {
+          const label = { llm: "✨ AI generated", local: "⚙ Local parser", "local-fallback": "⚙ Local parser (LLM unavailable)", vsdx: "⇩ Imported from Visio" }[gen] || gen;
+          bc.insertAdjacentHTML("beforeend", `<span class="gen-badge" title="How this flow was created">${label}</span>`);
+        }
       } else {
         const a = document.createElement("a");
         a.textContent = b.name;
@@ -243,7 +251,71 @@
     return (edgesByNode.get(n.id) || []).some((e) => (e.owner || "") === state.ownerFilter);
   }
 
-  function nodeCenter(n) { return { x: n.x + NODE_W / 2, y: n.y + NODE_H / 2 }; }
+  // Display coordinates: in swimlane view nodes are laid out into lane rows without
+  // changing their saved x/y.
+  function DX(n) { return state.swimlanes && n._dx !== undefined ? n._dx : n.x; }
+  function DY(n) { return state.swimlanes && n._dy !== undefined ? n._dy : n.y; }
+
+  const LANE_ORDER = ["Front Office", "Data Platform", "Finance & Risk", "External / Client"];
+  const LANE_HEADER_W = 170, LANE_MIN_H = 130, LANE_PAD = 30;
+
+  function computeLaneLayout() {
+    const all = state.flow ? state.flow.nodes : [];
+    const laneOf = (n) => (n.swimlane || "").trim();
+    const lanes = [];
+    for (const l of LANE_ORDER) if (all.some((n) => laneOf(n) === l)) lanes.push(l);
+    for (const n of all) { const l = laneOf(n); if (l && !lanes.includes(l)) lanes.push(l); }
+    lanes.sort((a, b) => {
+      const ia = LANE_ORDER.indexOf(a), ib = LANE_ORDER.indexOf(b);
+      if (ia >= 0 && ib >= 0) return ia - ib;
+      if (ia >= 0) return -1;
+      if (ib >= 0) return 1;
+      return a.localeCompare(b);
+    });
+    if (all.some((n) => !laneOf(n))) lanes.push("");
+
+    const minX = all.length ? Math.min(...all.map((n) => n.x)) : 0;
+    const maxX = all.length ? Math.max(...all.map((n) => n.x + NODE_W)) : 800;
+    const bands = [];
+    let top = 0;
+    for (const lane of lanes) {
+      const members = all.filter((n) => laneOf(n) === lane).sort((a, b) => a.x - b.x || a.id - b.id);
+      // Stack nodes that would overlap horizontally onto extra rows inside the lane.
+      const rowEnds = [];
+      for (const n of members) {
+        const x = n.x - minX + LANE_HEADER_W + 40;
+        let row = rowEnds.findIndex((end) => x >= end + 24);
+        if (row < 0) { row = rowEnds.length; rowEnds.push(-Infinity); }
+        rowEnds[row] = x + NODE_W;
+        n._dx = x;
+        n._row = row;
+      }
+      const rows = Math.max(1, rowEnds.length);
+      const h = Math.max(LANE_MIN_H, LANE_PAD * 2 + rows * NODE_H + (rows - 1) * 24);
+      for (const n of members) {
+        const used = rowEnds.length * NODE_H + (rowEnds.length - 1) * 24;
+        const startY = top + (h - used) / 2;
+        n._dy = startY + n._row * (NODE_H + 24);
+      }
+      bands.push({ lane, label: lane || "Unassigned", top, height: h, count: members.length });
+      top += h;
+    }
+    state.laneLayout = {
+      bands,
+      left: 0,
+      right: Math.max(maxX - minX + LANE_HEADER_W + 120, 900),
+      bottom: top,
+    };
+  }
+
+  function laneAtY(y) {
+    if (!state.laneLayout) return null;
+    const bands = state.laneLayout.bands;
+    for (const b of bands) if (y >= b.top && y < b.top + b.height) return b;
+    return y < 0 ? bands[0] : bands[bands.length - 1];
+  }
+
+  function nodeCenter(n) { return { x: DX(n) + NODE_W / 2, y: DY(n) + NODE_H / 2 }; }
 
   // Point where the line from node center toward (tx, ty) exits the node rectangle.
   function borderPoint(n, tx, ty) {
@@ -262,6 +334,7 @@
     applyView();
     if (!state.flow) return;
 
+    if (state.swimlanes) computeLaneLayout();
     const nodes = visibleNodes();
     // Keep nodes that belong to the highlighted path visible even if their group is hidden.
     if (state.highlight) {
@@ -284,15 +357,36 @@
     const draftNodes = new Set(state.mode === "path" ? state.pathDraft.nodes : []);
     const draftEdges = new Set(state.mode === "path" ? state.pathDraft.edges : []);
 
+    // Swimlane bands
+    if (state.swimlanes && state.laneLayout) {
+      const L = state.laneLayout;
+      L.bands.forEach((b, i) => {
+        const g = el("g", { class: "lane" + (b.lane ? "" : " unassigned") });
+        g.appendChild(el("rect", { class: "lane-band" + (i % 2 ? " alt" : ""), x: L.left, y: b.top, width: L.right - L.left, height: b.height }));
+        g.appendChild(el("rect", { class: "lane-header-bg", x: L.left, y: b.top, width: LANE_HEADER_W, height: b.height }));
+        const words = b.label.split(" ");
+        // Wrap long lane names onto two lines.
+        const lines = b.label.length > 16 && words.length > 1
+          ? [words.slice(0, Math.ceil(words.length / 2)).join(" "), words.slice(Math.ceil(words.length / 2)).join(" ")]
+          : [b.label];
+        const midY = b.top + b.height / 2;
+        lines.forEach((ln, j) => {
+          g.appendChild(el("text", { class: "lane-header", x: L.left + 16, y: midY + (j - (lines.length - 1) / 2) * 17 + 5 }, ln));
+        });
+        g.appendChild(el("text", { class: "lane-count", x: L.left + 16, y: midY + (lines.length - 1) * 8.5 + 24 }, b.count + (b.count === 1 ? " node" : " nodes")));
+        gGroups.appendChild(g);
+      });
+    }
+
     // Group backdrops per system type
-    for (const type of TYPES) {
+    for (const type of state.swimlanes ? [] : TYPES) {
       const members = nodes.filter((n) => n.system_type === type);
       if (!members.length) continue;
       const pad = 26;
-      const minX = Math.min(...members.map((n) => n.x)) - pad;
-      const minY = Math.min(...members.map((n) => n.y)) - pad - 12;
-      const maxX = Math.max(...members.map((n) => n.x + NODE_W)) + pad;
-      const maxY = Math.max(...members.map((n) => n.y + NODE_H)) + pad;
+      const minX = Math.min(...members.map((n) => DX(n))) - pad;
+      const minY = Math.min(...members.map((n) => DY(n))) - pad - 12;
+      const maxX = Math.max(...members.map((n) => DX(n) + NODE_W)) + pad;
+      const maxY = Math.max(...members.map((n) => DY(n) + NODE_H)) + pad;
       const g = el("g", { class: "group" });
       g.appendChild(el("rect", { class: `group-bg ${type}`, x: minX, y: minY, width: maxX - minX, height: maxY - minY, rx: 18 }));
       g.appendChild(el("text", { class: `group-label ${type}`, x: minX + 12, y: minY + 16 }, `${TYPE_LABEL[type]}s · ${members.length}`));
@@ -362,7 +456,7 @@
       if (isHl) cls.push("hl");
       if (draftNodes.has(n.id)) cls.push("in-path-build");
       if (state.mode === "connect" && state.connectFrom === n.id) cls.push("connect-src");
-      const g = el("g", { class: cls.join(" "), transform: `translate(${n.x} ${n.y})`, "data-node-id": n.id });
+      const g = el("g", { class: cls.join(" "), transform: `translate(${DX(n)} ${DY(n)})`, "data-node-id": n.id });
       if (hl && !isHl) g.classList.add("dim");
       if (!ownerMatchesNode(n, edgesByNode)) g.classList.add("owner-dim");
       g.appendChild(el("rect", { class: "body", width: NODE_W, height: NODE_H }));
@@ -403,8 +497,13 @@
     const rect = svg.getBoundingClientRect();
     if (!nodes.length || !rect.width) { state.view = { x: 0, y: 0, k: 1 }; applyView(); return; }
     const pad = 70;
-    const minX = Math.min(...nodes.map((n) => n.x)) - pad, minY = Math.min(...nodes.map((n) => n.y)) - pad;
-    const maxX = Math.max(...nodes.map((n) => n.x + NODE_W)) + pad, maxY = Math.max(...nodes.map((n) => n.y + NODE_H)) + pad;
+    let minX = Math.min(...nodes.map((n) => DX(n))) - pad, minY = Math.min(...nodes.map((n) => DY(n))) - pad;
+    let maxX = Math.max(...nodes.map((n) => DX(n) + NODE_W)) + pad, maxY = Math.max(...nodes.map((n) => DY(n) + NODE_H)) + pad;
+    if (state.swimlanes && state.laneLayout) {
+      minX = Math.min(minX, state.laneLayout.left - 10);
+      minY = Math.min(minY, state.laneLayout.bands[0]?.top ?? minY) - 10;
+      maxY = Math.max(maxY, state.laneLayout.bottom + 10);
+    }
     const topInset = 70;
     const k = Math.min(1.25, Math.max(0.2, Math.min(rect.width / (maxX - minX), (rect.height - topInset - 50) / (maxY - minY))));
     state.view = {
@@ -449,6 +548,8 @@
         <span class="badge"><i class="dot ${n.system_type}"></i>${TYPE_LABEL[n.system_type]} node</span>
         <div class="form-row"><label>Name</label><input id="n-name" value="${esc(n.name)}"></div>
         <div class="form-row"><label>System type</label><select id="n-type">${TYPES.map((t) => `<option value="${t}" ${t === n.system_type ? "selected" : ""}>${TYPE_LABEL[t]}</option>`).join("")}</select></div>
+        <div class="form-row"><label>Swimlane</label><input id="n-swimlane" list="swimlane-options" value="${esc(n.swimlane || "")}" placeholder="e.g. Front Office">
+          <datalist id="swimlane-options">${[...new Set([...(f.swimlanes || []), "Front Office", "Data Platform", "Finance & Risk", "External / Client"])].map((o) => `<option value="${esc(o)}">`).join("")}</datalist></div>
         <div class="form-row"><label>Owner (team member)</label><input id="n-owner" list="owner-options" value="${esc(n.owner)}" placeholder="e.g. Lena (Data Eng)">
           <datalist id="owner-options">${f.owners.map((o) => `<option value="${esc(o)}">`).join("")}</datalist></div>
         <div class="form-row"><label>Narration (GPS view)</label><input id="n-narration" value="${esc(n.narration)}" placeholder="e.g. Investment order is getting booked"></div>
@@ -463,6 +564,7 @@
         try {
           await api(`/api/nodes/${n.id}`, { method: "PATCH", body: {
             name: $("#n-name").value, system_type: $("#n-type").value, owner: $("#n-owner").value,
+            swimlane: $("#n-swimlane").value,
             narration: $("#n-narration").value, description: $("#n-desc").value } });
           await refreshFlow(); toast("Node saved");
         } catch (e) { toast(e.message, true); }
@@ -637,7 +739,8 @@
     if (ev.button !== 0) return;
     ev.stopPropagation();
     const w = clientToWorld(ev);
-    drag = { node: n, g, dx: w.x - n.x, dy: w.y - n.y, startX: ev.clientX, startY: ev.clientY, moved: false };
+    drag = { node: n, g, dx: w.x - DX(n), dy: w.y - DY(n), startX: ev.clientX, startY: ev.clientY, moved: false,
+             laneMode: state.swimlanes };
     g.setPointerCapture?.(ev.pointerId);
   }
 
@@ -646,15 +749,43 @@
     if (Math.hypot(ev.clientX - drag.startX, ev.clientY - drag.startY) > 3) drag.moved = true;
     if (!drag.moved) return;
     const w = clientToWorld(ev);
-    drag.node.x = Math.round(w.x - drag.dx);
-    drag.node.y = Math.round(w.y - drag.dy);
-    renderGraph();
+    if (drag.laneMode) {
+      // Horizontal position is saved; vertical position only decides the lane on drop.
+      const minX = Math.min(...state.flow.nodes.map((m) => m.x));
+      drag.node._dx = Math.round(w.x - drag.dx);
+      drag.node._dy = Math.round(w.y - drag.dy);
+      drag.node._pendingX = Math.round(drag.node._dx - LANE_HEADER_W - 40 + minX);
+      drag.dropY = drag.node._dy + NODE_H / 2;
+      updateDragVisual(drag);
+    } else {
+      drag.node.x = Math.round(w.x - drag.dx);
+      drag.node.y = Math.round(w.y - drag.dy);
+      renderGraph();
+    }
   });
+
+  function updateDragVisual(d) {
+    const g = document.querySelector(`.node[data-node-id="${d.node.id}"]`);
+    if (g) g.setAttribute("transform", `translate(${d.node._dx} ${d.node._dy})`);
+    const band = laneAtY(d.node._dy + NODE_H / 2);
+    document.querySelectorAll(".lane-band").forEach((r, i) => {
+      r.classList.toggle("drop-target", !!band && state.laneLayout.bands[i] === band);
+    });
+  }
 
   window.addEventListener("pointerup", async () => {
     if (!drag) return;
     const d = drag; drag = null;
-    if (d.moved) {
+    if (d.moved && d.laneMode) {
+      const band = laneAtY(d.dropY ?? (d.node._dy + NODE_H / 2));
+      const body = { x: d.node._pendingX ?? d.node.x };
+      if (band && (band.lane || "") !== (d.node.swimlane || "")) body.swimlane = band.lane;
+      try {
+        await api(`/api/nodes/${d.node.id}`, { method: "PATCH", body });
+        if (body.swimlane !== undefined) toast(`Moved "${d.node.name}" to ${band.label}`);
+        await refreshFlow();
+      } catch (e) { toast("Could not save position", true); }
+    } else if (d.moved) {
       try { await api(`/api/nodes/${d.node.id}`, { method: "PATCH", body: { x: d.node.x, y: d.node.y } }); }
       catch (e) { toast("Could not save position", true); }
     } else {
@@ -704,6 +835,14 @@
     };
   });
 
+  $("#btn-swimlanes").onclick = () => {
+    state.swimlanes = !state.swimlanes;
+    $("#btn-swimlanes").classList.toggle("active", state.swimlanes);
+    $("#btn-swimlanes").setAttribute("aria-pressed", String(state.swimlanes));
+    renderGraph();
+    fitView();
+  };
+
   $("#owner-filter").onchange = (ev) => { state.ownerFilter = ev.target.value; renderGraph(); };
 
   $("#btn-path").onclick = () => {
@@ -723,6 +862,7 @@
       { label: "Name", placeholder: "e.g. Settlement System" },
       { label: "System type", type: "select", value: "source", options: TYPES.map((t) => ({ value: t, label: TYPE_LABEL[t] })) },
       { label: "Owner (optional)" },
+      { label: "Swimlane (optional)", placeholder: "e.g. Front Office" },
       { label: "Narration (optional, GPS view)", placeholder: "e.g. Investment order is getting booked" },
     ] });
     if (!res || !res[0].trim()) return;
@@ -731,7 +871,7 @@
     const y = Math.round((rect.height / 2 - state.view.y) / state.view.k - NODE_H / 2);
     try {
       const n = await api(`/api/flows/${state.flow.id}/nodes`, { method: "POST",
-        body: { name: res[0], system_type: res[1], owner: res[2], narration: res[3], x, y } });
+        body: { name: res[0], system_type: res[1], owner: res[2], swimlane: res[3], narration: res[4], x, y } });
       state.selection = { kind: "node", id: n.id };
       await refreshFlow();
     } catch (e) { toast(e.message, true); }
@@ -766,6 +906,82 @@
       const btn = state.selection.kind === "node" ? $("#n-delete") : $("#e-delete");
       if (btn) btn.click();
     }
+  });
+
+  // ------------------------------------------------------------ import / AI build
+  async function openImportModal(tab = "vsdx") {
+    const backdrop = $("#import-backdrop");
+    backdrop.hidden = false;
+    setImportTab(tab);
+    $("#import-error").hidden = true;
+    try {
+      const st = await api("/api/flows/generate/status");
+      $("#llm-status").textContent = st.llm_configured
+        ? `LLM configured (${st.llm_model}). Untick "Use LLM" to use the free local parser instead.`
+        : "No LLM configured — the free built-in local parser will be used. Set LLM_API_KEY (and optionally LLM_API_BASE / LLM_MODEL) to use an LLM.";
+      $("#gen-use-llm").checked = !!st.llm_configured;
+      $("#gen-use-llm").disabled = !st.llm_configured;
+    } catch (e) { /* ignore */ }
+  }
+
+  function setImportTab(tab) {
+    document.querySelectorAll(".import-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+    $("#import-vsdx").hidden = tab !== "vsdx";
+    $("#import-text").hidden = tab !== "text";
+  }
+
+  function importError(msg) {
+    const e = $("#import-error");
+    e.textContent = msg;
+    e.hidden = false;
+  }
+
+  async function afterImport(flow) {
+    state.generatorBadge[flow.id] = flow.generator;
+    $("#import-backdrop").hidden = true;
+    await loadFlows();
+    await loadFlow(flow.id);
+    const gen = { llm: "Generated with the configured LLM", local: "Generated with the free local parser",
+                  "local-fallback": "LLM unavailable — generated with the free local parser", vsdx: "Imported from Visio" }[flow.generator] || "";
+    toast(`Created "${flow.name}" · ${flow.nodes.length} nodes, ${flow.edges.length} connections. ${gen}`);
+  }
+
+  $("#btn-import").onclick = () => openImportModal("vsdx");
+  $("#btn-import-side").onclick = () => openImportModal("vsdx");
+  $("#import-close").onclick = () => { $("#import-backdrop").hidden = true; };
+  $("#import-backdrop").addEventListener("click", (ev) => { if (ev.target.id === "import-backdrop") $("#import-backdrop").hidden = true; });
+  document.querySelectorAll(".import-tab").forEach((b) => { b.onclick = () => setImportTab(b.dataset.tab); });
+
+  $("#vsdx-submit").onclick = async () => {
+    const file = $("#vsdx-file").files[0];
+    if (!file) return importError("Choose a .vsdx file first.");
+    const fd = new FormData();
+    fd.append("file", file);
+    if ($("#vsdx-name").value.trim()) fd.append("name", $("#vsdx-name").value.trim());
+    $("#vsdx-submit").disabled = true;
+    try {
+      const res = await fetch("/api/flows/import/vsdx", { method: "POST", body: fd, credentials: "same-origin" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Import failed");
+      await afterImport(data);
+    } catch (e) { importError(e.message); }
+    finally { $("#vsdx-submit").disabled = false; }
+  };
+
+  $("#gen-submit").onclick = async () => {
+    const prompt = $("#gen-prompt").value.trim();
+    if (!prompt) return importError("Describe the flow or paste arrow notation first.");
+    $("#gen-submit").disabled = true;
+    try {
+      const flow = await api("/api/flows/generate", { method: "POST", body: {
+        name: $("#gen-name").value.trim(), prompt, use_llm: $("#gen-use-llm").checked } });
+      await afterImport(flow);
+    } catch (e) { importError(e.message); }
+    finally { $("#gen-submit").disabled = false; }
+  };
+
+  document.querySelectorAll(".example-chip").forEach((b) => {
+    b.onclick = () => { $("#gen-prompt").value = b.dataset.example; };
   });
 
   // ------------------------------------------------------------ viewpoints

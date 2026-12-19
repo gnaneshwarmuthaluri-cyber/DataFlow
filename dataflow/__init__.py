@@ -86,12 +86,19 @@ def create_app(test_config=None):
     def index():
         return render_template("index.html", user=current_user, version=__version__)
 
+    @app.get("/docs/<path:filename>")
+    def docs_file(filename):
+        # Serve committed docs assets such as the sample Visio file.
+        from flask import send_from_directory
+        return send_from_directory(os.path.join(BASE_DIR, "docs"), filename)
+
     @app.get("/healthz")
     def healthz():
         return {"status": "ok", "version": __version__}
 
     with app.app_context():
         db.create_all()
+        _migrate_schema()
         if app.config["AUTO_SEED"]:
             from .seed import seed_all
             seed_all()
@@ -102,3 +109,16 @@ def create_app(test_config=None):
             db.session.rollback()
 
     return app
+
+
+def _migrate_schema():
+    """Lightweight additive migrations for databases created by earlier versions."""
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(db.engine)
+    if "nodes" not in inspector.get_table_names():
+        return
+    columns = {c["name"] for c in inspector.get_columns("nodes")}
+    if "swimlane" not in columns:
+        with db.engine.begin() as conn:
+            conn.execute(text("ALTER TABLE nodes ADD COLUMN swimlane VARCHAR(120) DEFAULT ''"))

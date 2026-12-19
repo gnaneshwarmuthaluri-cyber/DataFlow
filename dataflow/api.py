@@ -1,12 +1,13 @@
 """JSON API for flows, nodes, edges, paths, sub-flows, export and telemetry."""
 import html
 import json
+import os
 from collections import deque
 
 from flask import Blueprint, Response, abort, current_app, jsonify, request
 from flask_login import current_user, login_required
 
-from . import telemetry
+from . import importers, telemetry
 from .extensions import db
 from .models import SYSTEM_TYPES, Edge, Flow, Node, Path, TelemetryEvent
 
@@ -280,6 +281,7 @@ def create_node(flow_id):
         description=data.get("description") or "",
         narration=data.get("narration") or "",
         owner=(data.get("owner") or "").strip(),
+        swimlane=(data.get("swimlane") or "").strip(),
         x=_float(data.get("x"), 80 + (count % 5) * 220),
         y=_float(data.get("y"), 80 + (count // 5) * 160),
     )
@@ -313,6 +315,8 @@ def update_node(node_id):
             setattr(node, field, data.get(field) or "")
     if "owner" in data:
         node.owner = (data.get("owner") or "").strip()
+    if "swimlane" in data:
+        node.swimlane = (data.get("swimlane") or "").strip()
     if "x" in data:
         node.x = _float(data["x"], node.x)
     if "y" in data:
@@ -606,3 +610,92 @@ def telemetry_endpoint():
 def telemetry_ping():
     payload = telemetry.send_event(_body().get("event") or "manual_ping")
     return jsonify({"sent": bool(payload), "payload": payload})
+
+
+# ------------------------------------------------ import / AI flow builder
+def _persist_spec(spec, name, description=""):
+    """Create a Flow (with nodes, edges and paths) from a normalized import spec."""
+    flow = Flow(name=name, description=description, owner_id=current_user.id)
+    db.session.add(flow)
+    db.session.flush()
+    by_name = {}
+    for n in spec["nodes"]:
+        node = Node(flow_id=flow.id, name=n["name"], system_type=n["system_type"],
+                    swimlane=n.get("swimlane") or "", owner=n.get("owner") or "",
+                    narration=n.get("narration") or "", description=n.get("description") or "",
+                    x=n["x"], y=n["y"])
+        db.session.add(node)
+        db.session.flush()
+        by_name[node.name] = node
+    edge_lookup = {}
+    for e in spec["edges"]:
+        edge = Edge(flow_id=flow.id, source_id=by_name[e["source"]].id,
+                    target_id=by_name[e["target"]].id, name=e.get("label") or "")
+        db.session.add(edge)
+        db.session.flush()
+        edge_lookup[(edge.source_id, edge.target_id)] = edge
+    for p in spec.get("paths", []):
+        ids = [by_name[n].id for n in p["nodes"] if n in by_name]
+        if len(ids) < 2:
+            continue
+        try:
+            node_ids, edge_ids = _resolve_path(flow, ids, None)
+        except (ValueError, TypeError):
+            continue
+        db.session.add(Path(flow_id=flow.id, name=p.get("name") or "Main path",
+                            node_ids=node_ids, edge_ids=edge_ids))
+    db.session.commit()
+    return flow
+
+
+@api_bp.post("/flows/import/vsdx")
+@login_required
+def import_vsdx():
+    """Create a flow from an uploaded Visio (.vsdx) file (multipart field "file")."""
+    upload = request.files.get("file")
+    if upload is None or not upload.filename:
+        return _error("Please attach a .vsdx file in the 'file' field")
+    if not upload.filename.lower().endswith(".vsdx"):
+        return _error("Only .vsdx (Visio) files are supported")
+    data = upload.read()
+    if len(data) > 20 * 1024 * 1024:
+        return _error("File is too large (max 20 MB)", 413)
+    try:
+        spec = importers.parse_vsdx(data)
+    except importers.ImportError_ as exc:
+        return _error(str(exc))
+    name = (request.form.get("name") or "").strip() or os.path.splitext(os.path.basename(upload.filename))[0]
+    flow = _persist_spec(spec, name[:200], "Imported from Visio file " + os.path.basename(upload.filename))
+    result = flow.to_dict(full=True)
+    result["generator"] = "vsdx"
+    return jsonify(result), 201
+
+
+@api_bp.post("/flows/generate")
+@login_required
+def generate_flow():
+    """Create a flow from text. Uses the configured LLM when available, else the local parser."""
+    data = _body()
+    prompt = (data.get("prompt") or "").strip()
+    if not prompt:
+        return _error("prompt is required")
+    use_llm = data.get("use_llm", True)
+    if isinstance(use_llm, str):
+        use_llm = use_llm.strip().lower() in ("1", "true", "yes", "on")
+    try:
+        spec, generator = importers.generate_from_text(prompt, use_llm=bool(use_llm))
+    except importers.ImportError_ as exc:
+        return _error(str(exc))
+    name = (data.get("name") or "").strip() or "Generated flow"
+    flow = _persist_spec(spec, name[:200], "Generated from text")
+    result = flow.to_dict(full=True)
+    result["generator"] = generator
+    return jsonify(result), 201
+
+
+@api_bp.get("/flows/generate/status")
+@login_required
+def generate_status():
+    cfg = importers.llm_config()
+    return jsonify({"llm_configured": importers.llm_configured(),
+                    "llm_model": cfg["model"] if importers.llm_configured() else None})

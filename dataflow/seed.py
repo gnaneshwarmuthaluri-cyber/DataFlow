@@ -16,9 +16,9 @@ def get_or_create_demo_user():
     return user
 
 
-def _node(flow, name, system_type, x, y, owner="", narration="", description=""):
+def _node(flow, name, system_type, x, y, owner="", narration="", description="", swimlane=""):
     n = Node(flow_id=flow.id, name=name, system_type=system_type, x=x, y=y,
-             owner=owner, narration=narration, description=description)
+             owner=owner, narration=narration, description=description, swimlane=swimlane)
     db.session.add(n)
     db.session.flush()
     return n
@@ -46,32 +46,32 @@ def seed_demo_flow(user):
 
     order_ops = _node(main, "Portfolio Ops", "source", 60, 250, owner="Asha (Portfolio Ops)",
                       narration="Investment order is getting booked",
-                      description="Portfolio operations team books the investment order.")
+                      description="Portfolio operations team books the investment order.", swimlane="Front Office")
     trading = _node(main, "Order Management", "vendor", 320, 250, owner="Marco (Order Mgmt)",
                     narration="Order is captured in order management",
-                    description="Vendor order management platform that records orders.")
+                    description="Vendor order management platform that records orders.", swimlane="Front Office")
     warehouse = _node(main, "Investments Warehouse", "warehouse", 580, 250, owner="Lena (Data Eng)",
                       narration="Investment data lands in the warehouse",
-                      description="Central store for end-of-day order data.")
+                      description="Central store for end-of-day order data.", swimlane="Data Platform")
     accounting = _node(main, "Fund Accounting", "downstream", 840, 250, owner="Priya (Accounting)",
                        narration="Fund accounting books the order",
-                       description="General ledger and accounting entries.")
+                       description="General ledger and accounting entries.", swimlane="Finance & Risk")
     custodian = _node(main, "Custodian Bank", "downstream", 1100, 250, owner="Client Ops",
                       narration="Now entering Custodian Bank",
-                      description="Custodian platform receiving the booked position.")
+                      description="Custodian platform receiving the booked position.", swimlane="External / Client")
 
     market_feed = _node(main, "Market Data Feed", "source", 60, 60, owner="Market Data Team",
                       narration="Market prices are published",
-                      description="Reference and pricing data feed.")
+                      description="Reference and pricing data feed.", swimlane="Data Platform")
     risk = _node(main, "Risk Analytics", "downstream", 580, 450, owner="Ravi (Risk)",
                  narration="Risk exposures are recalculated",
-                 description="Calculates exposure, greeks and limits.")
+                 description="Calculates exposure, greeks and limits.", swimlane="Finance & Risk")
     compliance = _node(main, "Compliance Archive", "downstream", 840, 450, owner="Compliance",
                        narration="Records are archived for compliance",
-                       description="Immutable archive for regulatory retention.")
+                       description="Immutable archive for regulatory retention.", swimlane="Finance & Risk")
     portal = _node(main, "Investor Portal", "downstream", 1100, 60, owner="Client Ops",
                    narration="Client views the position online",
-                   description="Self-service portal for client reporting.")
+                   description="Self-service portal for client reporting.", swimlane="External / Client")
 
     e1 = _edge(main, order_ops, trading, "Book order", owner="Asha (Portfolio Ops)")
     e2 = _edge(main, trading, warehouse, "Daily pull", owner="Lena (Data Eng)")
@@ -102,15 +102,15 @@ def seed_demo_flow(user):
     db.session.add(sub)
     db.session.flush()
     capture = _node(sub, "Order Capture", "source", 60, 160, owner="Marco (Order Mgmt)",
-                    narration="Order is captured")
+                    narration="Order is captured", swimlane="Front Office")
     validation = _node(sub, "Order Validation", "vendor", 300, 160, owner="Sofia (Order Support)",
-                       narration="Order is validated")
+                       narration="Order is validated", swimlane="Front Office")
     booking = _node(sub, "Booking Engine", "vendor", 540, 160, owner="Marco (Order Mgmt)",
-                    narration="Order is booked")
+                    narration="Order is booked", swimlane="Front Office")
     confirm = _node(sub, "Confirmations", "downstream", 780, 160, owner="Sofia (Order Support)",
-                    narration="Confirmation is sent")
+                    narration="Confirmation is sent", swimlane="Front Office")
     limits = _node(sub, "Pre-order Limits", "source", 300, 340, owner="Ravi (Risk)",
-                   narration="Limits are checked")
+                   narration="Limits are checked", swimlane="Finance & Risk")
     s1 = _edge(sub, capture, validation, "Submit", owner="Marco (Order Mgmt)")
     s2 = _edge(sub, validation, booking, "Validated order", owner="Sofia (Order Support)")
     s3 = _edge(sub, booking, confirm, "Booking confirmation", owner="Sofia (Order Support)")
@@ -126,11 +126,11 @@ def seed_demo_flow(user):
     db.session.add(wh)
     db.session.flush()
     staging = _node(wh, "Staging Area", "source", 80, 180, owner="Lena (Data Eng)",
-                    narration="Raw files land in staging")
+                    narration="Raw files land in staging", swimlane="Data Platform")
     curated = _node(wh, "Curated Layer", "warehouse", 340, 180, owner="Lena (Data Eng)",
-                    narration="Data is cleaned and curated")
+                    narration="Data is cleaned and curated", swimlane="Data Platform")
     mart = _node(wh, "Accounting Data Mart", "downstream", 600, 180, owner="Priya (Accounting)",
-                 narration="Mart is refreshed for accounting")
+                 narration="Mart is refreshed for accounting", swimlane="Finance & Risk")
     w1 = _edge(wh, staging, curated, "Cleanse", owner="Lena (Data Eng)")
     w2 = _edge(wh, curated, mart, "Aggregate", owner="Lena (Data Eng)")
     db.session.add(Path(flow_id=wh.id, name="Staging to mart",

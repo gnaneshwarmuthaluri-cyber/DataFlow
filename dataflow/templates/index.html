@@ -23,7 +23,7 @@
     <!-- Left sidebar: flows, saved paths -->
     <aside class="sidebar left">
       <section>
-        <div class="section-head"><h2>Flows</h2><button class="btn small" id="btn-new-flow">+ New</button></div>
+        <div class="section-head"><h2>Flows</h2><span><button class="btn small" id="btn-import-side" title="Import a Visio file or build a flow from text">⇪ Import / AI</button> <button class="btn small" id="btn-new-flow">+ New</button></span></div>
         <ul class="list" id="flow-list"></ul>
       </section>
       <section>
@@ -57,10 +57,14 @@
           <button class="chip toggle on" data-type="downstream"><i class="dot downstream"></i>Downstreams</button>
         </div>
         <div class="tool-group">
+          <button class="btn" id="btn-swimlanes" aria-pressed="false" title="Arrange nodes into horizontal swimlanes">▤ Swimlanes</button>
+        </div>
+        <div class="tool-group">
           <label class="tool-label" for="owner-filter">Owner</label>
           <select id="owner-filter"><option value="">All owners</option></select>
         </div>
         <div class="tool-group">
+          <button class="btn" id="btn-import" title="Upload a Visio (.vsdx) diagram or build a flow from text">⇪ Import / AI Build</button>
           <button class="btn" id="btn-export" title="Export as interactive HTML (coming soon)">⇩ Export HTML</button>
         </div>
       </div>
@@ -175,6 +179,46 @@
         <button class="btn" id="modal-cancel">Cancel</button>
         <button class="btn accent" id="modal-ok">OK</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Import / AI Build modal -->
+  <div class="modal-backdrop" id="import-backdrop" hidden>
+    <div class="modal import-modal" role="dialog" aria-modal="true" aria-labelledby="import-title">
+      <div class="import-head">
+        <h3 id="import-title">Import / AI Build</h3>
+        <button class="btn small ghost" id="import-close" aria-label="Close">✕</button>
+      </div>
+      <div class="import-tabs" role="tablist">
+        <button class="tab import-tab active" data-tab="vsdx" role="tab">Upload .vsdx (Visio)</button>
+        <button class="tab import-tab" data-tab="text" role="tab">AI / Text to Flow</button>
+      </div>
+
+      <div id="import-vsdx">
+        <p class="muted small">Upload a Visio diagram. Shapes with text become nodes, connectors become named connections, and swimlane shapes become swimlanes. A main path is detected automatically.</p>
+        <div class="form-row"><label for="vsdx-file">Visio file (.vsdx)</label><input id="vsdx-file" type="file" accept=".vsdx"></div>
+        <div class="form-row"><label for="vsdx-name">Flow name (optional)</label><input id="vsdx-name" type="text" placeholder="Defaults to the file name"></div>
+        <p class="small muted">No Visio file handy? Try the sample: <a href="/docs/sample_investments_flow.vsdx" download style="color:var(--accent-2)">docs/sample_investments_flow.vsdx</a></p>
+        <div class="modal-actions"><button class="btn accent" id="vsdx-submit">Import diagram</button></div>
+      </div>
+
+      <div id="import-text" hidden>
+        <p class="muted small">Describe the flow in plain English or use arrow notation. Swimlane prefixes like <code>[Front Office]</code> and edge labels in parentheses are supported.</p>
+        <div class="form-row"><label for="gen-name">Flow name (optional)</label><input id="gen-name" type="text" placeholder="e.g. Investments DataFlow (draft)"></div>
+        <div class="form-row"><label for="gen-prompt">Description</label>
+          <textarea id="gen-prompt" rows="7" placeholder="Portfolio Ops -> Order Management (Book order) -> Investments Warehouse (Daily pull) -> Fund Accounting -> Custodian Bank"></textarea></div>
+        <div class="examples">
+          <span class="small muted">Examples:</span>
+          <button class="chip example-chip" data-example="Portfolio Ops -> Order Management (Book order) -> Investments Warehouse (Daily pull) -> Fund Accounting (Ledger feed) -> Custodian Bank (Account returned)">Arrow notation</button>
+          <button class="chip example-chip" data-example="[Front Office] Portfolio Ops -> [Front Office] Order Management (Book order)&#10;[Front Office] Order Management -> [Data Platform] Investments Warehouse (Daily pull)&#10;[Data Platform] Market Data Feed -> [Front Office] Order Management (Price feed)&#10;[Data Platform] Investments Warehouse -> [Finance &amp; Risk] Fund Accounting (Ledger feed)&#10;[Finance &amp; Risk] Fund Accounting -> [External / Client] Custodian Bank (Account returned)">With swimlanes</button>
+          <button class="chip example-chip" data-example="Portfolio Ops sends orders to Order Management.&#10;Data flows from Order Management to Investments Warehouse.&#10;Then Investments Warehouse feeds Fund Accounting.&#10;Fund Accounting sends the account to Custodian Bank.">Plain English</button>
+        </div>
+        <label class="checkbox small"><input type="checkbox" id="gen-use-llm"> Use LLM when configured</label>
+        <p class="small muted" id="llm-status"></p>
+        <div class="modal-actions"><button class="btn accent" id="gen-submit">Build flow</button></div>
+      </div>
+
+      <div class="flash" id="import-error" hidden></div>
     </div>
   </div>
 

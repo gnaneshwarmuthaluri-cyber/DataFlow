@@ -2,7 +2,7 @@
 
 Data moves through a maze of source systems, vendors, warehouses and downstream targets, and it is hard for teams to see who owns which part or how one record travels end to end. DataFlow lets teams draw those data flows as graphs, assign nodes and connections to owners, drill into sub-flows, and highlight a single named end-to-end path through the clutter.
 
-![DataFlow showing the Investments DataFlow with the saved path highlighted](docs/demo.png)
+![DataFlow showing the Investments DataFlow in swimlane view with the saved path highlighted](docs/demo.png)
 
 ## Features
 
@@ -15,6 +15,9 @@ Data moves through a maze of source systems, vendors, warehouses and downstream 
 | Zoom in/out, fit-to-view, mouse-wheel zoom, drag-to-pan | ✅ Working |
 | Authentication: email/password (Flask-Login) + GitHub OAuth | ✅ Working |
 | Anonymous opt-in telemetry | ✅ Working |
+| Swimlanes: per-node swimlane, Swimlanes toolbar toggle with lane bands and lane layout | ✅ Working |
+| Import Visio `.vsdx` diagrams | ✅ Working |
+| AI / Text to Flow (free built-in parser, optional LLM) | ✅ Working |
 | Cinematic "GPS" 3D view | 🚧 Stub: 2D storyboard preview + `TODO(gps-3d)` plan for Three.js/WebGL |
 | Export as interactive standalone HTML (Jira embed / sharing) | 🚧 Stub: button + `/api/flows/<id>/export/html` placeholder with `TODO(export)` |
 
@@ -40,7 +43,7 @@ Then open <http://localhost:5000> in your browser and sign in with the demo acco
 
 That's it. On first run the database file (`instance/dataflow.db`) is created automatically and seeded with the **Investments DataFlow** example (Portfolio Ops → Order Management → Investments Warehouse → Fund Accounting → Custodian Bank), plus branches (Market Data Feed, Risk Analytics, Compliance Archive, Investor Portal), a saved path, and two sub-flows (Order Management, Investments Warehouse) with assigned owners.
 
-Re-seed the demo data at any time with `python seed.py --reset`.
+Re-seed the demo data at any time with `python seed.py --reset` (deletes the demo user's flows and recreates the example, including swimlanes).
 
 ### Optional next steps
 
@@ -76,6 +79,60 @@ If `DATABASE_URL` is not set, DataFlow keeps using the local SQLite file.
 - **Groups:** toggle *Sources*, *Vendors*, *Warehouses*, *Downstreams*.
 - **Views:** switch between *Graph* and the *GPS 3D* preview.
 
+## Swimlanes
+
+Every node has an optional **swimlane**: a team or domain row such as `Front Office`, `Data Platform`, `Finance & Risk` or `External / Client`.
+
+- Set or change it in the **Details** panel (select a node → *Swimlane*), or when adding a node. The API accepts `swimlane` on node create/update/get.
+- Click **▤ Swimlanes** in the toolbar to draw horizontal lane bands with headers on the left and lay every node out in its lane. Nodes without a swimlane go into an **Unassigned** lane.
+- In swimlane view you can still highlight paths, zoom/pan, hide groups, and select nodes. Dragging a node left/right saves its horizontal position; dragging it into another lane reassigns its swimlane.
+- The seeded *Investments DataFlow* example (and its sub-flows) already has swimlanes assigned.
+- Existing databases are migrated automatically on startup (the `swimlane` column is added). To restore the seeded example with swimlanes: `python seed.py --reset`.
+
+## Import / AI Build
+
+Click **⇪ Import / AI Build** in the toolbar (or **⇪ Import / AI** next to *+ New* in the sidebar). The dialog has two tabs.
+
+### Upload .vsdx (Visio)
+
+Upload a Visio `.vsdx` file and DataFlow creates a new flow from it:
+
+- shapes with text become nodes, and their positions are kept (scaled and flipped from Visio coordinates);
+- connectors (`<Connect>` elements) become directed connections, keeping connector labels;
+- swimlane / lane shapes assign nodes to swimlanes;
+- `system_type` is inferred from the name and the connections;
+- a main path (the longest route) is detected and saved automatically.
+
+No Visio file handy? Use the included sample [`docs/sample_investments_flow.vsdx`](docs/sample_investments_flow.vsdx), which contains the generic Investments DataFlow example with swimlanes. It is also linked from the upload tab (regenerate it with `python tools/make_sample_vsdx.py`).
+
+API: `POST /api/flows/import/vsdx` (multipart form: `file`, optional `name`).
+
+### AI / Text to Flow
+
+Describe a flow and DataFlow builds it, lays it out, saves it and opens it. Supported input includes:
+
+- arrow notation: `Portfolio Ops -> Order Management (Book order) -> Investments Warehouse (Daily pull) -> Custodian Bank`
+- swimlane prefixes: `[Front Office] Portfolio Ops -> [Data Platform] Investments Warehouse`
+- bulleted lists and plain-English sentences: `Portfolio Ops sends orders to Order Management.`, `Data flows from Order Management to Investments Warehouse.`
+
+By default **no API key is needed**: a free built-in local parser handles the text. If you configure an LLM, DataFlow asks it for structured JSON instead, and falls back to the local parser if the call fails. A badge next to the flow name shows whether it was created by the LLM, the local parser, or a Visio import.
+
+Optional LLM configuration (any OpenAI-compatible chat completions API):
+
+```bash
+# OpenAI, Groq, xAI, ...
+LLM_API_KEY=your-key
+LLM_API_BASE=https://api.openai.com/v1   # optional, this is the default
+LLM_MODEL=gpt-4o-mini                    # optional
+
+# or a free local Ollama server
+LLM_API_KEY=ollama                       # any non-empty value enables the LLM path
+LLM_API_BASE=http://localhost:11434/v1
+LLM_MODEL=llama3.1
+```
+
+API: `POST /api/flows/generate` with `{"name": "...", "prompt": "...", "use_llm": true}`. The response includes `generator` (`llm`, `local` or `local-fallback`).
+
 ## API overview
 
 All `/api` routes (except the telemetry collector) require a signed-in session.
@@ -87,6 +144,8 @@ All `/api` routes (except the telemetry collector) require a signed-in session.
 | GET / POST | `/api/flows` | List / create flows (POST accepts `parent_flow_id` / `parent_node_id`) |
 | GET / PATCH / DELETE | `/api/flows/<id>` | Read (nodes, edges, paths, sub-flows, breadcrumbs), update, delete. `?owner=` filters by owner |
 | POST | `/api/flows/<id>/nodes`, `/api/flows/<id>/edges` | Create node / connection |
+| POST | `/api/flows/import/vsdx` | Create a flow from an uploaded Visio file |
+| POST | `/api/flows/generate` | Create a flow from text (LLM or local parser) |
 | GET / PATCH / DELETE | `/api/nodes/<id>`, `/api/edges/<id>` | Read, update (incl. `x`/`y`, `owner`), delete |
 | PUT | `/api/flows/<id>/positions` | Bulk save node positions |
 | GET / POST | `/api/nodes/<id>/subflow` | Open or create a node's sub-flow |
@@ -109,11 +168,14 @@ dataflow/
 │   ├── auth.py             # email/password + GitHub OAuth routes
 │   ├── api.py              # JSON API, export stub, telemetry endpoints
 │   ├── seed.py             # demo user + Investments DataFlow example
+│   ├── importers.py        # .vsdx parser, local text parser, optional LLM client
 │   ├── telemetry.py        # anonymous opt-in telemetry
 │   ├── templates/          # login, register, main app
 │   └── static/{css,js}/    # styles and the SVG graph front-end
 ├── tests/                  # pytest suite
 ├── docs/demo.png           # screenshot
+├── docs/sample_investments_flow.vsdx  # sample Visio file for import
+├── tools/make_sample_vsdx.py          # regenerates the sample
 ├── docker-compose.yml      # PostgreSQL 16
 ├── requirements.txt
 ├── .env.example
