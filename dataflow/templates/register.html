@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Create account · DataFlow</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: radial-gradient(1200px 600px at 20% 0%, #1e3a8a55, transparent), radial-gradient(900px 500px at 90% 100%, #7c3aed44, transparent), #0b1020;
+    color:#e5e7eb; }
+  .card { width: 400px; background:#111827; border:1px solid #1f2937; border-radius:16px; padding:32px; box-shadow: 0 20px 60px #0008; }
+  .brand { display:flex; align-items:center; gap:10px; font-weight:700; font-size:22px; margin-bottom:4px; }
+  .logo { width:32px; height:32px; border-radius:9px; background: linear-gradient(135deg,#38bdf8,#6366f1); display:grid; place-items:center; color:white; font-size:16px; }
+  p.sub { color:#94a3b8; margin:0 0 22px; font-size:14px; }
+  label { display:block; font-size:13px; color:#cbd5e1; margin: 12px 0 6px; }
+  input { width:100%; padding:10px 12px; border-radius:9px; border:1px solid #334155; background:#0b1220; color:#e5e7eb; font-size:14px; }
+  input:focus { outline: 2px solid #6366f1; border-color: transparent; }
+  button, .btn { display:block; width:100%; margin-top:18px; padding:11px; border-radius:9px; border:0; font-weight:600; font-size:14px; cursor:pointer; text-align:center; text-decoration:none; }
+  .primary { background:#6366f1; color:white; }
+  .primary:hover { background:#4f46e5; }
+  .github { background:#f8fafc; color:#0f172a; display:flex; align-items:center; justify-content:center; gap:8px; margin-top:0; }
+  .github.disabled { background:#1f2937; color:#94a3b8; cursor:not-allowed; }
+  .hint { font-size:12px; color:#94a3b8; margin-top:8px; line-height:1.5; }
+  .hint code { background:#1f2937; padding:1px 5px; border-radius:4px; }
+  .divider { display:flex; align-items:center; gap:10px; color:#64748b; font-size:12px; margin:18px 0 4px; }
+  .divider::before, .divider::after { content:""; flex:1; height:1px; background:#1f2937; }
+  .flash { background:#7f1d1d55; border:1px solid #b91c1c; color:#fecaca; padding:9px 12px; border-radius:8px; font-size:13px; margin-bottom:12px; }
+  .footer { margin-top:18px; font-size:13px; color:#94a3b8; text-align:center; }
+  .footer a { color:#a5b4fc; }
+  .demo { margin-top:16px; padding:10px 12px; background:#0b1220; border:1px dashed #334155; border-radius:8px; font-size:12.5px; color:#cbd5e1; }
+</style>
+</head><body>
+  <main class="card">
+    <div class="brand"><span class="logo">⇄</span> DataFlow</div>
+    <p class="sub">Create an account to start building data flows.</p>
+    {% with messages = get_flashed_messages(with_categories=true) %}
+    {% for cat, msg in messages %}<div class="flash">{{ msg }}</div>{% endfor %}
+    {% endwith %}
+    {% if github_enabled %}
+    <a class="btn github" href="{{ url_for('auth.github_login') }}">
+      <svg width="18" height="18" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8a8 8 0 0 0 5.47 7.59c.4.07.55-.17.55-.38l-.01-1.49c-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48l-.01 2.2c0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+      Continue with GitHub</a>
+    {% else %}
+    <span class="btn github disabled" title="GitHub OAuth not configured">Continue with GitHub</span>
+    <div class="hint">GitHub sign-in isn't configured yet. Set <code>GITHUB_CLIENT_ID</code> and <code>GITHUB_CLIENT_SECRET</code> in <code>.env</code> to enable one-click sign-in (see README).</div>
+    {% endif %}
+    <div class="divider">or use email</div>
+    <form method="post" action="{{ url_for('auth.register') }}">
+      <label for="name">Name</label>
+      <input id="name" name="name" type="text" autocomplete="name">
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" autocomplete="email" required>
+      <label for="password">Password (min. 8 characters)</label>
+      <input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required>
+      <button class="primary" type="submit">Create account</button>
+    </form>
+    <div class="footer">Already have an account? <a href="{{ url_for('auth.login') }}">Sign in</a></div>
+  </main>
+</body></html>

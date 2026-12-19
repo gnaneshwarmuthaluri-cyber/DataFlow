@@ -1,0 +1,104 @@
+"""DataFlow application factory."""
+import os
+
+from dotenv import load_dotenv
+from flask import Flask, redirect, render_template, url_for
+from flask_login import current_user, login_required
+
+from .extensions import db, login_manager, oauth
+
+__version__ = "0.1.0"
+
+BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+
+
+def _truthy(value):
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _database_uri(app):
+    url = os.environ.get("DATABASE_URL", "").strip()
+    if url:
+        # SQLAlchemy 2.x wants postgresql:// rather than the legacy postgres://
+        if url.startswith("postgres://"):
+            url = "postgresql://" + url[len("postgres://"):]
+        return url
+    # Fallback: local SQLite file, so DataFlow runs without Docker/Postgres.
+    os.makedirs(app.instance_path, exist_ok=True)
+    return "sqlite:///" + os.path.join(app.instance_path, "dataflow.db")
+
+
+def create_app(test_config=None):
+    load_dotenv(os.path.join(BASE_DIR, ".env"))
+    app = Flask(__name__, instance_relative_config=True)
+    os.makedirs(app.instance_path, exist_ok=True)
+
+    app.config.update(
+        SECRET_KEY=os.environ.get("SECRET_KEY", "dev-secret-change-me"),
+        APP_VERSION=__version__,
+        GITHUB_CLIENT_ID=os.environ.get("GITHUB_CLIENT_ID", "").strip(),
+        GITHUB_CLIENT_SECRET=os.environ.get("GITHUB_CLIENT_SECRET", "").strip(),
+        DATAFLOW_TELEMETRY=_truthy(os.environ.get("DATAFLOW_TELEMETRY")),
+        DATAFLOW_TELEMETRY_ENDPOINT=os.environ.get("DATAFLOW_TELEMETRY_ENDPOINT", "/api/telemetry").strip(),
+        AUTO_SEED=_truthy(os.environ.get("DATAFLOW_AUTO_SEED", "true")),
+        SQLALCHEMY_TRACK_MODIFICATIONS=False,
+    )
+    app.config["SQLALCHEMY_DATABASE_URI"] = _database_uri(app)
+    if test_config:
+        app.config.update(test_config)
+
+    db.init_app(app)
+    login_manager.init_app(app)
+    login_manager.login_view = "auth.login"
+    oauth.init_app(app)
+
+    if app.config["GITHUB_CLIENT_ID"] and app.config["GITHUB_CLIENT_SECRET"]:
+        oauth.register(
+            name="github",
+            client_id=app.config["GITHUB_CLIENT_ID"],
+            client_secret=app.config["GITHUB_CLIENT_SECRET"],
+            access_token_url="https://github.com/login/oauth/access_token",
+            authorize_url="https://github.com/login/oauth/authorize",
+            api_base_url="https://api.github.com/",
+            client_kwargs={"scope": "read:user user:email"},
+        )
+
+    from .models import User
+
+    @login_manager.user_loader
+    def load_user(user_id):
+        return db.session.get(User, int(user_id))
+
+    @login_manager.unauthorized_handler
+    def unauthorized():
+        from flask import jsonify, request
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "Authentication required"}), 401
+        return redirect(url_for("auth.login", next=request.path))
+
+    from .api import api_bp
+    from .auth import auth_bp
+    app.register_blueprint(auth_bp)
+    app.register_blueprint(api_bp)
+
+    @app.get("/")
+    @login_required
+    def index():
+        return render_template("index.html", user=current_user, version=__version__)
+
+    @app.get("/healthz")
+    def healthz():
+        return {"status": "ok", "version": __version__}
+
+    with app.app_context():
+        db.create_all()
+        if app.config["AUTO_SEED"]:
+            from .seed import seed_all
+            seed_all()
+        from . import telemetry
+        try:
+            telemetry.first_run_ping()
+        except Exception:  # noqa: BLE001 - telemetry must never break startup
+            db.session.rollback()
+
+    return app

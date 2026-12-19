@@ -1,0 +1,25 @@
+# Local PostgreSQL for DataFlow.
+#   docker compose up -d
+#   export DATABASE_URL=postgresql://dataflow:dataflow@localhost:5432/dataflow
+# Without DATABASE_URL, DataFlow falls back to SQLite automatically.
+services:
+  db:
+    image: postgres:16
+    container_name: dataflow-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: dataflow
+      POSTGRES_PASSWORD: dataflow
+      POSTGRES_DB: dataflow
+    ports:
+      - "5432:5432"
+    volumes:
+      - dataflow-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dataflow -d dataflow"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  dataflow-pgdata:
