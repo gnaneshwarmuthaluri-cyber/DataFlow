@@ -1,4 +1,4 @@
-"""Seed data: demo user and the derivatives trade flow example."""
+"""Seed data: demo user and the Investments DataFlow example."""
 from .extensions import db
 from .models import Edge, Flow, Node, Path, User
 
@@ -32,95 +32,95 @@ def _edge(flow, src, dst, name="", owner=""):
 
 
 def seed_demo_flow(user):
-    """Create the 'Derivatives Trade Lifecycle' flow if the user has no flows."""
+    """Create the 'Investments DataFlow' flow if the user has no flows."""
     if Flow.query.filter_by(owner_id=user.id).first() is not None:
         return None
 
     main = Flow(
-        name="Derivatives Trade Lifecycle",
-        description="How a derivatives trade moves from booking to the client account.",
+        name="Investments DataFlow",
+        description="How an investment order moves from booking to custodian settlement.",
         owner_id=user.id,
     )
     db.session.add(main)
     db.session.flush()
 
-    trade_ops = _node(main, "Trade Ops", "source", 60, 250, owner="Asha (Trade Ops)",
-                      narration="Trade is getting booked",
-                      description="Trade operations team books the derivatives trade.")
-    trading = _node(main, "Trading System", "vendor", 320, 250, owner="Marco (Trading Tech)",
-                    narration="Trade is captured in the trading system",
-                    description="Vendor trading platform that records executions.")
-    warehouse = _node(main, "Data Warehouse", "warehouse", 580, 250, owner="Lena (Data Eng)",
-                      narration="Trade data lands in the warehouse",
-                      description="Central store for end-of-day trade data.")
-    accounting = _node(main, "Accounting System", "downstream", 840, 250, owner="Priya (Accounting)",
-                       narration="Accounting books the trade",
+    order_ops = _node(main, "Portfolio Ops", "source", 60, 250, owner="Asha (Portfolio Ops)",
+                      narration="Investment order is getting booked",
+                      description="Portfolio operations team books the investment order.")
+    trading = _node(main, "Order Management", "vendor", 320, 250, owner="Marco (Order Mgmt)",
+                    narration="Order is captured in order management",
+                    description="Vendor order management platform that records orders.")
+    warehouse = _node(main, "Investments Warehouse", "warehouse", 580, 250, owner="Lena (Data Eng)",
+                      narration="Investment data lands in the warehouse",
+                      description="Central store for end-of-day order data.")
+    accounting = _node(main, "Fund Accounting", "downstream", 840, 250, owner="Priya (Accounting)",
+                       narration="Fund accounting books the order",
                        description="General ledger and accounting entries.")
-    blackrock = _node(main, "BlackRock", "downstream", 1100, 250, owner="Client Ops",
-                      narration="Now entering BlackRock",
-                      description="Client account platform receiving the booked position.")
+    custodian = _node(main, "Custodian Bank", "downstream", 1100, 250, owner="Client Ops",
+                      narration="Now entering Custodian Bank",
+                      description="Custodian platform receiving the booked position.")
 
-    bloomberg = _node(main, "Bloomberg Market Data", "source", 60, 60, owner="Market Data Team",
+    market_feed = _node(main, "Market Data Feed", "source", 60, 60, owner="Market Data Team",
                       narration="Market prices are published",
                       description="Reference and pricing data feed.")
-    risk = _node(main, "Risk Engine", "downstream", 580, 450, owner="Ravi (Risk)",
+    risk = _node(main, "Risk Analytics", "downstream", 580, 450, owner="Ravi (Risk)",
                  narration="Risk exposures are recalculated",
                  description="Calculates exposure, greeks and limits.")
     compliance = _node(main, "Compliance Archive", "downstream", 840, 450, owner="Compliance",
                        narration="Records are archived for compliance",
                        description="Immutable archive for regulatory retention.")
-    portal = _node(main, "Client Portal", "downstream", 1100, 60, owner="Client Ops",
+    portal = _node(main, "Investor Portal", "downstream", 1100, 60, owner="Client Ops",
                    narration="Client views the position online",
                    description="Self-service portal for client reporting.")
 
-    e1 = _edge(main, trade_ops, trading, "Book trade", owner="Asha (Trade Ops)")
+    e1 = _edge(main, order_ops, trading, "Book order", owner="Asha (Portfolio Ops)")
     e2 = _edge(main, trading, warehouse, "Daily pull", owner="Lena (Data Eng)")
     e3 = _edge(main, warehouse, accounting, "Ledger feed", owner="Priya (Accounting)")
-    e4 = _edge(main, accounting, blackrock, "Account returned", owner="Client Ops")
-    _edge(main, bloomberg, trading, "Price feed", owner="Market Data Team")
-    _edge(main, bloomberg, risk, "Market data", owner="Market Data Team")
+    e4 = _edge(main, accounting, custodian, "Account returned", owner="Client Ops")
+    _edge(main, market_feed, trading, "Price feed", owner="Market Data Team")
+    _edge(main, market_feed, risk, "Market data", owner="Market Data Team")
     _edge(main, trading, risk, "Positions", owner="Ravi (Risk)")
     _edge(main, warehouse, risk, "Risk snapshot", owner="Ravi (Risk)")
     _edge(main, warehouse, compliance, "Archive extract", owner="Compliance")
     _edge(main, accounting, compliance, "Journal archive", owner="Compliance")
-    _edge(main, blackrock, portal, "Account sync", owner="Client Ops")
+    _edge(main, custodian, portal, "Account sync", owner="Client Ops")
     _edge(main, warehouse, portal, "Reporting feed", owner="Lena (Data Eng)")
 
     db.session.add(Path(
         flow_id=main.id,
-        name="Trade booking to client account",
-        description="Trade ops books a trade -> trading system -> daily pull into warehouse "
-                    "-> accounting system -> account returned.",
-        node_ids=[trade_ops.id, trading.id, warehouse.id, accounting.id, blackrock.id],
+        name="Order booking to custodian settlement",
+        description="Portfolio ops books an order -> order management -> daily pull into warehouse "
+                    "-> fund accounting -> account returned.",
+        node_ids=[order_ops.id, trading.id, warehouse.id, accounting.id, custodian.id],
         edge_ids=[e1.id, e2.id, e3.id, e4.id],
     ))
 
-    # Sub-flow: drilling into the Trading System.
-    sub = Flow(name="Trading System (internal)", owner_id=user.id,
-               description="Internal steps inside the vendor trading system.",
+    # Sub-flow: drilling into Order Management.
+    sub = Flow(name="Order Management (internal)", owner_id=user.id,
+               description="Internal steps inside the vendor order management system.",
                parent_flow_id=main.id, parent_node_id=trading.id)
     db.session.add(sub)
     db.session.flush()
-    capture = _node(sub, "Order Capture", "source", 60, 160, owner="Marco (Trading Tech)",
+    capture = _node(sub, "Order Capture", "source", 60, 160, owner="Marco (Order Mgmt)",
                     narration="Order is captured")
-    validation = _node(sub, "Trade Validation", "vendor", 300, 160, owner="Sofia (Trade Support)",
-                       narration="Trade is validated")
-    booking = _node(sub, "Booking Engine", "vendor", 540, 160, owner="Marco (Trading Tech)",
-                    narration="Trade is booked")
-    confirm = _node(sub, "Confirmations", "downstream", 780, 160, owner="Sofia (Trade Support)",
+    validation = _node(sub, "Order Validation", "vendor", 300, 160, owner="Sofia (Order Support)",
+                       narration="Order is validated")
+    booking = _node(sub, "Booking Engine", "vendor", 540, 160, owner="Marco (Order Mgmt)",
+                    narration="Order is booked")
+    confirm = _node(sub, "Confirmations", "downstream", 780, 160, owner="Sofia (Order Support)",
                     narration="Confirmation is sent")
-    limits = _node(sub, "Pre-trade Limits", "source", 300, 340, owner="Ravi (Risk)",
+    limits = _node(sub, "Pre-order Limits", "source", 300, 340, owner="Ravi (Risk)",
                    narration="Limits are checked")
-    s1 = _edge(sub, capture, validation, "Submit", owner="Marco (Trading Tech)")
-    s2 = _edge(sub, validation, booking, "Validated trade", owner="Sofia (Trade Support)")
-    s3 = _edge(sub, booking, confirm, "Booking confirmation", owner="Sofia (Trade Support)")
+    s1 = _edge(sub, capture, validation, "Submit", owner="Marco (Order Mgmt)")
+    s2 = _edge(sub, validation, booking, "Validated order", owner="Sofia (Order Support)")
+    s3 = _edge(sub, booking, confirm, "Booking confirmation", owner="Sofia (Order Support)")
     _edge(sub, limits, validation, "Limit check", owner="Ravi (Risk)")
     db.session.add(Path(flow_id=sub.id, name="Order to confirmation",
                         node_ids=[capture.id, validation.id, booking.id, confirm.id],
                         edge_ids=[s1.id, s2.id, s3.id]))
 
-    # Sub-flow: drilling into the Data Warehouse.
-    wh = Flow(name="Data Warehouse (internal)", owner_id=user.id,
+    # Sub-flow: drilling into the Investments Warehouse.
+    wh = Flow(name="Investments Warehouse (internal)", owner_id=user.id,
               description="Ingestion layers inside the warehouse.",
               parent_flow_id=main.id, parent_node_id=warehouse.id)
     db.session.add(wh)

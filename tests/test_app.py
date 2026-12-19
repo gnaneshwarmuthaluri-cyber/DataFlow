@@ -68,17 +68,17 @@ def test_users_cannot_see_others_flows(client, main_flow):
 # -------------------------------------------------------------- seed data
 def test_seed_flow(main_flow):
     names = [n["name"] for n in main_flow["nodes"]]
-    for expected in ["Trade Ops", "Trading System", "Data Warehouse", "Accounting System", "BlackRock",
-                     "Bloomberg Market Data", "Risk Engine", "Compliance Archive", "Client Portal"]:
+    for expected in ["Portfolio Ops", "Order Management", "Investments Warehouse", "Fund Accounting", "Custodian Bank",
+                     "Market Data Feed", "Risk Analytics", "Compliance Archive", "Investor Portal"]:
         assert expected in names
     types = {n["system_type"] for n in main_flow["nodes"]}
     assert types == {"source", "vendor", "warehouse", "downstream"}
     narrations = {n["name"]: n["narration"] for n in main_flow["nodes"]}
-    assert narrations["Trade Ops"] == "Trade is getting booked"
-    assert narrations["BlackRock"] == "Now entering BlackRock"
+    assert narrations["Portfolio Ops"] == "Investment order is getting booked"
+    assert narrations["Custodian Bank"] == "Now entering Custodian Bank"
     assert any(e["name"] == "Daily pull" for e in main_flow["edges"])
     assert any(e["name"] == "Account returned" for e in main_flow["edges"])
-    assert main_flow["paths"][0]["name"] == "Trade booking to client account"
+    assert main_flow["paths"][0]["name"] == "Order booking to custodian settlement"
     assert len(main_flow["paths"][0]["node_ids"]) == 5
     assert len(main_flow["subflows"]) == 2
 
@@ -144,16 +144,16 @@ def test_edge_crud(demo):
 
 # ------------------------------------------------- sub-flows & assignment
 def test_subflow_drilldown(demo, main_flow):
-    trading = next(n for n in main_flow["nodes"] if n["name"] == "Trading System")
+    trading = next(n for n in main_flow["nodes"] if n["name"] == "Order Management")
     assert trading["subflow_id"] is not None
     sub = demo.get(f"/api/nodes/{trading['id']}/subflow").get_json()
     assert sub["id"] == trading["subflow_id"]
-    assert [b["name"] for b in sub["breadcrumbs"]] == ["Derivatives Trade Lifecycle", "Trading System (internal)"]
+    assert [b["name"] for b in sub["breadcrumbs"]] == ["Investments DataFlow", "Order Management (internal)"]
     assert sub["parent_node_id"] == trading["id"]
     assert all(n["owner"] for n in sub["nodes"])  # owners assigned in sub-flow
 
     # Node without a sub-flow: create one, then opening returns the same one
-    portal = next(n for n in main_flow["nodes"] if n["name"] == "Client Portal")
+    portal = next(n for n in main_flow["nodes"] if n["name"] == "Investor Portal")
     assert portal["subflow_id"] is None
     assert demo.get(f"/api/nodes/{portal['id']}/subflow").status_code == 404
     created = demo.post(f"/api/nodes/{portal['id']}/subflow", json={})
@@ -171,7 +171,7 @@ def test_create_subflow_via_flows_endpoint(demo, main_flow):
 
 
 def test_owner_assignment_and_filter(demo, main_flow):
-    risk = next(n for n in main_flow["nodes"] if n["name"] == "Risk Engine")
+    risk = next(n for n in main_flow["nodes"] if n["name"] == "Risk Analytics")
     demo.patch(f"/api/nodes/{risk['id']}", json={"owner": "New Owner"})
     assert demo.get(f"/api/nodes/{risk['id']}").get_json()["owner"] == "New Owner"
     edge = main_flow["edges"][0]
@@ -179,8 +179,8 @@ def test_owner_assignment_and_filter(demo, main_flow):
 
     filtered = demo.get(f"/api/flows/{main_flow['id']}?owner=Lena (Data Eng)").get_json()
     names = {n["name"] for n in filtered["nodes"]}
-    assert "Data Warehouse" in names
-    assert "BlackRock" not in names
+    assert "Investments Warehouse" in names
+    assert "Custodian Bank" not in names
 
 
 # ------------------------------------------------------ saved paths
@@ -189,7 +189,7 @@ def test_saved_path_highlight_data(demo, main_flow):
     got = demo.get(f"/api/paths/{p['id']}").get_json()
     names = {n["id"]: n["name"] for n in main_flow["nodes"]}
     assert [names[i] for i in got["node_ids"]] == [
-        "Trade Ops", "Trading System", "Data Warehouse", "Accounting System", "BlackRock"]
+        "Portfolio Ops", "Order Management", "Investments Warehouse", "Fund Accounting", "Custodian Bank"]
     assert len(got["edge_ids"]) == 4
 
 
@@ -197,7 +197,7 @@ def test_create_custom_path_from_nodes(demo, main_flow):
     by_name = {n["name"]: n["id"] for n in main_flow["nodes"]}
     res = demo.post(f"/api/flows/{main_flow['id']}/paths", json={
         "name": "Market data to risk",
-        "node_ids": [by_name["Bloomberg Market Data"], by_name["Risk Engine"]]})
+        "node_ids": [by_name["Market Data Feed"], by_name["Risk Analytics"]]})
     assert res.status_code == 201
     p = res.get_json()
     assert len(p["edge_ids"]) == 1
@@ -211,7 +211,7 @@ def test_create_custom_path_from_nodes(demo, main_flow):
 def test_create_path_routes_through_intermediate_nodes(demo, main_flow):
     by_name = {n["name"]: n["id"] for n in main_flow["nodes"]}
     res = demo.post(f"/api/flows/{main_flow['id']}/paths", json={
-        "name": "Ops to BlackRock", "node_ids": [by_name["Trade Ops"], by_name["BlackRock"]]})
+        "name": "Ops to Custodian Bank", "node_ids": [by_name["Portfolio Ops"], by_name["Custodian Bank"]]})
     assert res.status_code == 201
     assert len(res.get_json()["edge_ids"]) == 4
 
@@ -232,14 +232,14 @@ def test_path_validation(demo, main_flow):
 
 def test_auto_route(demo, main_flow):
     by_name = {n["name"]: n["id"] for n in main_flow["nodes"]}
-    res = demo.get(f"/api/flows/{main_flow['id']}/route?from={by_name['Trade Ops']}&to={by_name['BlackRock']}")
+    res = demo.get(f"/api/flows/{main_flow['id']}/route?from={by_name['Portfolio Ops']}&to={by_name['Custodian Bank']}")
     assert res.status_code == 200
     assert len(res.get_json()["node_ids"]) == 5
 
 
 def test_deleting_node_prunes_paths(demo, main_flow):
-    blackrock = next(n for n in main_flow["nodes"] if n["name"] == "BlackRock")
-    demo.delete(f"/api/nodes/{blackrock['id']}")
+    custodian = next(n for n in main_flow["nodes"] if n["name"] == "Custodian Bank")
+    demo.delete(f"/api/nodes/{custodian['id']}")
     assert demo.get(f"/api/flows/{main_flow['id']}/paths").get_json() == []
 
 
@@ -287,7 +287,7 @@ def test_export_html_stub(demo, main_flow):
     assert res.status_code == 200
     assert res.mimetype == "text/html"
     body = res.get_data(as_text=True)
-    assert "TODO" in body and "BlackRock" in body
+    assert "TODO" in body and "Custodian Bank" in body
     dl = demo.get(f"/api/flows/{main_flow['id']}/export/html?download=1")
     assert "attachment" in dl.headers["Content-Disposition"]
 

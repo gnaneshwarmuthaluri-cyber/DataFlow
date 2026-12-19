@@ -39,5 +39,5 @@ def demo(client):
 @pytest.fixture()
 def main_flow(demo):
     flows = demo.get("/api/flows").get_json()
-    flow_id = next(f["id"] for f in flows if f["name"] == "Derivatives Trade Lifecycle")
+    flow_id = next(f["id"] for f in flows if f["name"] == "Investments DataFlow")
     return demo.get(f"/api/flows/{flow_id}").get_json()

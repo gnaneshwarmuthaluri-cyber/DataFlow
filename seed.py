@@ -1,4 +1,4 @@
-"""Seed the demo user and the derivatives trade flow example.
+"""Seed the demo user and the Investments DataFlow example.
 
 Usage: python seed.py [--reset]
   --reset  delete all flows owned by the demo user and re-create the example.

@@ -451,7 +451,7 @@
         <div class="form-row"><label>System type</label><select id="n-type">${TYPES.map((t) => `<option value="${t}" ${t === n.system_type ? "selected" : ""}>${TYPE_LABEL[t]}</option>`).join("")}</select></div>
         <div class="form-row"><label>Owner (team member)</label><input id="n-owner" list="owner-options" value="${esc(n.owner)}" placeholder="e.g. Lena (Data Eng)">
           <datalist id="owner-options">${f.owners.map((o) => `<option value="${esc(o)}">`).join("")}</datalist></div>
-        <div class="form-row"><label>Narration (GPS view)</label><input id="n-narration" value="${esc(n.narration)}" placeholder="e.g. Trade is getting booked"></div>
+        <div class="form-row"><label>Narration (GPS view)</label><input id="n-narration" value="${esc(n.narration)}" placeholder="e.g. Investment order is getting booked"></div>
         <div class="form-row"><label>Description</label><textarea id="n-desc">${esc(n.description)}</textarea></div>
         <div class="inspector-actions">
           <button class="btn accent" id="n-save">Save</button>
@@ -589,7 +589,7 @@
   async function savePathDraft() {
     const d = state.pathDraft;
     const res = await modal({ title: "Save path", okText: "Save",
-      fields: [{ label: "Path name", placeholder: "e.g. Trade booking to client account" }, { label: "Description (optional)", type: "textarea" }] });
+      fields: [{ label: "Path name", placeholder: "e.g. Order booking to custodian settlement" }, { label: "Description (optional)", type: "textarea" }] });
     if (!res) return;
     const body = { name: res[0], description: res[1] };
     if (d.nodes.length >= 2) body.node_ids = d.nodes; else body.edge_ids = d.edges;
@@ -723,7 +723,7 @@
       { label: "Name", placeholder: "e.g. Settlement System" },
       { label: "System type", type: "select", value: "source", options: TYPES.map((t) => ({ value: t, label: TYPE_LABEL[t] })) },
       { label: "Owner (optional)" },
-      { label: "Narration (optional, GPS view)", placeholder: "e.g. Trade is getting booked" },
+      { label: "Narration (optional, GPS view)", placeholder: "e.g. Investment order is getting booked" },
     ] });
     if (!res || !res[0].trim()) return;
     const rect = svg.getBoundingClientRect();

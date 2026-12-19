@@ -2,7 +2,7 @@
 
 Data moves through a maze of source systems, vendors, warehouses and downstream targets, and it is hard for teams to see who owns which part or how one record travels end to end. DataFlow lets teams draw those data flows as graphs, assign nodes and connections to owners, drill into sub-flows, and highlight a single named end-to-end path through the clutter.
 
-![DataFlow showing the Derivatives Trade Lifecycle with the saved path highlighted](docs/demo.png)
+![DataFlow showing the Investments DataFlow with the saved path highlighted](docs/demo.png)
 
 ## Features
 
@@ -20,40 +20,43 @@ Data moves through a maze of source systems, vendors, warehouses and downstream 
 
 ## Quickstart
 
-Requirements: Python 3.10+. Docker is optional (only needed for PostgreSQL).
+**Run it locally for free in under a minute.** You only need Python 3.10 or newer. No Docker, no database setup, no paid services: DataFlow uses the free SQLite database built into Python.
 
 ```bash
-git clone https://github.com/<your-org>/dataflow.git
-cd dataflow
+git clone https://github.com/gnaneshwarmuthaluri-cyber/DataFlow.git
+cd DataFlow
 
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
-cp .env.example .env             # optional
 python app.py
 ```
 
-Open <http://localhost:5000> and sign in with the demo account:
+Then open <http://localhost:5000> in your browser and sign in with the demo account:
 
 - **Email:** `demo@dataflow.dev`
 - **Password:** `dataflow123`
 
-On first run the database is created automatically and seeded with the **Derivatives Trade Lifecycle** example (Trade Ops → Trading System → Data Warehouse → Accounting System → BlackRock), plus branches (Bloomberg Market Data, Risk Engine, Compliance Archive, Client Portal), a saved path, and two sub-flows (Trading System, Data Warehouse) with assigned owners.
-
-### Using PostgreSQL
-
-```bash
-docker compose up -d
-export DATABASE_URL=postgresql://dataflow:dataflow@localhost:5432/dataflow
-python app.py
-```
-
-If `DATABASE_URL` is not set, DataFlow uses a local SQLite file at `instance/dataflow.db`.
+That's it. On first run the database file (`instance/dataflow.db`) is created automatically and seeded with the **Investments DataFlow** example (Portfolio Ops → Order Management → Investments Warehouse → Fund Accounting → Custodian Bank), plus branches (Market Data Feed, Risk Analytics, Compliance Archive, Investor Portal), a saved path, and two sub-flows (Order Management, Investments Warehouse) with assigned owners.
 
 Re-seed the demo data at any time with `python seed.py --reset`.
 
-### GitHub sign-in (optional)
+### Optional next steps
+
+#### Use PostgreSQL instead of SQLite
+
+```bash
+docker compose up -d
+cp .env.example .env
+# in .env set:
+# DATABASE_URL=postgresql://dataflow:dataflow@localhost:5432/dataflow
+python app.py
+```
+
+If `DATABASE_URL` is not set, DataFlow keeps using the local SQLite file.
+
+#### Enable GitHub sign-in
 
 1. Create an OAuth App at <https://github.com/settings/developers>.
 2. Set the callback URL to `http://localhost:5000/auth/github/callback`.
@@ -105,7 +108,7 @@ dataflow/
 │   ├── models.py           # User, Flow, Node, Edge, Path, settings, telemetry
 │   ├── auth.py             # email/password + GitHub OAuth routes
 │   ├── api.py              # JSON API, export stub, telemetry endpoints
-│   ├── seed.py             # demo user + derivatives trade flow example
+│   ├── seed.py             # demo user + Investments DataFlow example
 │   ├── telemetry.py        # anonymous opt-in telemetry
 │   ├── templates/          # login, register, main app
 │   └── static/{css,js}/    # styles and the SVG graph front-end
