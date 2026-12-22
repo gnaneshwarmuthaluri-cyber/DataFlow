@@ -125,3 +125,9 @@ body.readonly .icon-btn { display: none; }
 .guide-step p { font-size: 12px; }
 .guide-step p { margin-bottom: 6px; } .home-main { gap: 8px; } .card-head { margin-bottom: 6px; }
 .home { padding-top: 6px; } .flow-card p { -webkit-line-clamp: 1; }
+
+/* View only / Edit mode choices on flow cards */
+.flow-card-actions a[data-mode] { white-space: nowrap; }
+.shared-folder-flows li { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 3px 0; }
+.shared-folder-modes { display: inline-flex; gap: 4px; }
+.shared-folder-modes a { text-decoration: none; }

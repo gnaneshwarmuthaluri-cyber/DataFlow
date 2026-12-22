@@ -6,13 +6,48 @@
   const TYPES = ["source", "vendor", "warehouse", "downstream"];
   const TYPE_LABEL = { source: "Source", vendor: "Vendor", warehouse: "Warehouse", downstream: "Downstream" };
   const SVG_NS = "http://www.w3.org/2000/svg";
+  // Palette for custom (user-typed) groups; standard groups keep their CSS colours.
+  const CUSTOM_COLORS = ["#38bdf8", "#facc15", "#4ade80", "#fb7185", "#c084fc", "#22d3ee", "#a3e635", "#f97316"];
+  const groupKey = (t) => (t || "source").trim() || "source";
+  const isStandard = (t) => TYPES.includes(groupKey(t));
+  function typeLabel(t) {
+    const k = groupKey(t);
+    return TYPE_LABEL[k] || k;
+  }
+  function groupColor(t) {
+    const k = groupKey(t);
+    if (isStandard(k)) return getComputedStyle(document.documentElement).getPropertyValue("--" + k).trim() || "#94a3b8";
+    let h = 0;
+    for (const ch of k.toLowerCase()) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    return CUSTOM_COLORS[h % CUSTOM_COLORS.length];
+  }
+  // Groups shown in the toolbar: the four standard groups plus any custom groups used in this flow.
+  function flowGroups() {
+    const groups = [...TYPES];
+    for (const n of state.flow ? state.flow.nodes : []) {
+      const k = groupKey(n.system_type);
+      if (!groups.includes(k)) groups.push(k);
+    }
+    return groups;
+  }
+  function groupChoices() {
+    const names = TYPES.map((t) => TYPE_LABEL[t]);
+    for (const g of flowGroups()) if (!isStandard(g) && !names.includes(g)) names.push(g);
+    return names;
+  }
 
   // Public read-only share pages set data-shared-kind / data-shared-token on <body>.
-  const SHARED = document.body.dataset.sharedToken
+  // Standalone HTML exports embed all flow data in window.DATAFLOW_EXPORT and make no network requests.
+  const EMBEDDED = window.DATAFLOW_EXPORT && window.DATAFLOW_EXPORT.flows ? window.DATAFLOW_EXPORT : null;
+  const SHARED = EMBEDDED
+    ? { kind: "flow", token: "embedded", rootId: EMBEDDED.root_id }
+    : document.body.dataset.sharedToken
     ? { kind: document.body.dataset.sharedKind, token: document.body.dataset.sharedToken, rootId: null }
     : null;
   const params = new URLSearchParams(location.search);
-  let readOnly = !!SHARED;   // public share, or a flow shared with the user as viewer
+  let readOnly = !!SHARED;   // public share, a flow shared with the user as viewer, or View only mode
+  // "View only" chosen on the Homepage (?mode=view): read-only even for owners/editors.
+  const VIEW_MODE = !SHARED && params.get("mode") === "view";
 
   function sharedUrl(id) {
     const base = `/api/shared/${SHARED.kind}/${encodeURIComponent(SHARED.token)}`;
@@ -21,8 +56,22 @@
     return `${base}/subflows/${id}`;
   }
   function applyReadOnly() {
-    readOnly = !!SHARED || (state.flow && state.flow.access === "viewer");
+    readOnly = !!SHARED || VIEW_MODE || (state.flow && state.flow.access === "viewer");
     document.body.classList.toggle("readonly", !!readOnly);
+    document.body.classList.toggle("view-mode", VIEW_MODE);
+    const pill = $("#mode-pill");
+    if (pill) {
+      const viewer = state.flow && state.flow.access === "viewer";
+      pill.hidden = !(VIEW_MODE || viewer);
+      pill.textContent = viewer && !VIEW_MODE ? "👁 View only (shared as viewer)" : "👁 View only";
+    }
+    const sw = $("#btn-switch-mode");
+    if (sw) {
+      const canEdit = state.flow && state.flow.access !== "viewer";
+      sw.hidden = !(VIEW_MODE && canEdit);
+      const id = state.flow ? state.flow.id : null;
+      sw.href = "/builder?mode=edit" + (id ? "#flow=" + id : "");
+    }
   }
 
   const state = {
@@ -49,8 +98,20 @@
   const viewport = $("#viewport");
 
   // ------------------------------------------------------------ utilities
+  function embeddedApi(url, options) {
+    const method = (options.method || "GET").toUpperCase();
+    if (method !== "GET") return Promise.reject(new Error("This exported file is read-only"));
+    const m = /(\d+)(?:\/route)?$/.exec(url.split("?")[0]);
+    const id = m ? Number(m[1]) : EMBEDDED.root_id;
+    const flow = EMBEDDED.flows[String(id)] || (url.indexOf("/route") < 0 ? null : EMBEDDED.flows[String(EMBEDDED.root_id)]);
+    if (!flow) return Promise.reject(new Error("Not found in this export"));
+    return Promise.resolve(JSON.parse(JSON.stringify(flow)));
+  }
+
   async function api(url, options = {}) {
+    if (EMBEDDED) return embeddedApi(url, options);
     const opts = { headers: {}, credentials: "same-origin", ...options };
+    if (VIEW_MODE) opts.headers["X-DataFlow-Mode"] = "view";
     if (opts.body !== undefined && typeof opts.body !== "string") {
       opts.body = JSON.stringify(opts.body);
       opts.headers["Content-Type"] = "application/json";
@@ -91,7 +152,13 @@
       const body = $("#modal-body");
       body.innerHTML = fields.map((f, i) => {
         const id = `modal-f-${i}`;
-        if (f.type === "select") {
+        if (f.type === "datalist") {
+        return '<div class="form-row"><label for="' + id + '">' + esc(f.label) + '</label>' +
+          '<input id="' + id + '" type="text" list="' + id + '-list" value="' + esc(f.value || "") + '" placeholder="' + esc(f.placeholder || "") + '" autocomplete="off">' +
+          '<datalist id="' + id + '-list">' + f.options.map((o) => '<option value="' + esc(o) + '">').join("") + '</datalist>' +
+          (f.hint ? '<p class="small muted field-hint">' + esc(f.hint) + '</p>' : "") + "</div>";
+      }
+      if (f.type === "select") {
           return `<div class="form-row"><label for="${id}">${esc(f.label)}</label><select id="${id}">` +
             f.options.map((o) => `<option value="${esc(o.value)}" ${o.value === f.value ? "selected" : ""}>${esc(o.label)}</option>`).join("") +
             "</select></div>";
@@ -140,7 +207,7 @@
     state.ownerFilter = "";
     if (!SHARED) {
       localStorage.setItem("dataflow:lastFlow", String(id));
-      history.replaceState(null, "", `#flow=${id}`);
+      history.replaceState(null, "", location.pathname + location.search + `#flow=${id}`);
     }
     renderAll();
     if (fit) fitView();
@@ -168,6 +235,7 @@
     renderPaths();
     renderSubflows();
     renderOwnerFilter();
+    renderGroupControls();
     renderGraph();
     renderInspector();
     updatePathButtons();
@@ -271,7 +339,7 @@
 
   function visibleNodes() {
     if (!state.flow) return [];
-    return state.flow.nodes.filter((n) => !state.hiddenTypes.has(n.system_type));
+    return state.flow.nodes.filter((n) => !state.hiddenTypes.has(groupKey(n.system_type)));
   }
 
   function ownerMatchesNode(n, edgesByNode) {
@@ -408,8 +476,8 @@
     }
 
     // Group backdrops per system type
-    for (const type of state.swimlanes ? [] : TYPES) {
-      const members = nodes.filter((n) => n.system_type === type);
+    for (const type of state.swimlanes ? [] : flowGroups()) {
+      const members = nodes.filter((n) => groupKey(n.system_type) === type);
       if (!members.length) continue;
       const pad = 26;
       const minX = Math.min(...members.map((n) => DX(n))) - pad;
@@ -417,8 +485,12 @@
       const maxX = Math.max(...members.map((n) => DX(n) + NODE_W)) + pad;
       const maxY = Math.max(...members.map((n) => DY(n) + NODE_H)) + pad;
       const g = el("g", { class: "group" });
-      g.appendChild(el("rect", { class: `group-bg ${type}`, x: minX, y: minY, width: maxX - minX, height: maxY - minY, rx: 18 }));
-      g.appendChild(el("text", { class: `group-label ${type}`, x: minX + 12, y: minY + 16 }, `${TYPE_LABEL[type]}s · ${members.length}`));
+      const bg = el("rect", { class: `group-bg ${isStandard(type) ? type : "custom"}`, x: minX, y: minY, width: maxX - minX, height: maxY - minY, rx: 18 });
+      const gl = el("text", { class: `group-label ${isStandard(type) ? type : "custom"}`, x: minX + 12, y: minY + 16 },
+        `${isStandard(type) ? TYPE_LABEL[type] + "s" : type} · ${members.length}`);
+      if (!isStandard(type)) { const c = groupColor(type); bg.style.stroke = c; gl.style.fill = c; }
+      g.appendChild(bg);
+      g.appendChild(gl);
       if (hl) g.classList.add("dim");
       gGroups.appendChild(g);
     }
@@ -480,7 +552,8 @@
     for (const n of nodes) {
       const isHl = hlNodes.has(n.id);
       const isSel = state.selection && state.selection.kind === "node" && state.selection.id === n.id;
-      const cls = ["node", n.system_type];
+      const gk = groupKey(n.system_type);
+      const cls = ["node", isStandard(gk) ? gk : "custom"];
       if (isSel) cls.push("selected");
       if (isHl) cls.push("hl");
       if (draftNodes.has(n.id)) cls.push("in-path-build");
@@ -490,7 +563,13 @@
       if (!ownerMatchesNode(n, edgesByNode)) g.classList.add("owner-dim");
       g.appendChild(el("rect", { class: "body", width: NODE_W, height: NODE_H }));
       g.appendChild(el("rect", { class: "accent-bar", x: 0, y: 12, width: 5, height: NODE_H - 24 }));
-      g.appendChild(el("text", { class: "type", x: 16, y: 18 }, TYPE_LABEL[n.system_type]));
+      const typeText = el("text", { class: "type", x: 16, y: 18 }, typeLabel(gk).length > 24 ? typeLabel(gk).slice(0, 23) + "…" : typeLabel(gk));
+      g.appendChild(typeText);
+      if (!isStandard(gk)) {
+        const c = groupColor(gk);
+        typeText.style.fill = c;
+        g.querySelector(".accent-bar").style.fill = c;
+      }
       g.appendChild(el("text", { class: "title", x: 16, y: 38 }, n.name.length > 21 ? n.name.slice(0, 20) + "…" : n.name));
       if (n.owner) g.appendChild(el("text", { class: "owner", x: 16, y: 56 }, "👤 " + (n.owner.length > 22 ? n.owner.slice(0, 21) + "…" : n.owner)));
       if (n.subflow_id) {
@@ -574,7 +653,7 @@
       if (!n) { state.selection = null; return; }
       empty.hidden = true; nBox.hidden = false;
       if (readOnly) {
-        nBox.innerHTML = `<span class="badge"><i class="dot ${n.system_type}"></i>${TYPE_LABEL[n.system_type]} node</span>
+        nBox.innerHTML = `<span class="badge"><i class="dot" style="background:${groupColor(n.system_type)}"></i>${esc(typeLabel(n.system_type))} node</span>
           <h3 style="margin:8px 0 4px">${esc(n.name)}</h3>
           <dl class="flow-meta">
             ${n.swimlane ? `<dt>Swimlane</dt><dd>${esc(n.swimlane)}</dd>` : ""}
@@ -588,9 +667,11 @@
         return;
       }
       nBox.innerHTML = `
-        <span class="badge"><i class="dot ${n.system_type}"></i>${TYPE_LABEL[n.system_type]} node</span>
+        <span class="badge"><i class="dot" style="background:${groupColor(n.system_type)}"></i>${esc(typeLabel(n.system_type))} node</span>
         <div class="form-row"><label>Name</label><input id="n-name" value="${esc(n.name)}"></div>
-        <div class="form-row"><label>System type</label><select id="n-type">${TYPES.map((t) => `<option value="${t}" ${t === n.system_type ? "selected" : ""}>${TYPE_LABEL[t]}</option>`).join("")}</select></div>
+        <div class="form-row"><label for="n-type">Group (system type)</label><input id="n-type" list="group-options" value="${esc(typeLabel(n.system_type))}" placeholder="Pick a group or type a new one" autocomplete="off">
+          <datalist id="group-options">${groupChoices().map((g) => `<option value="${esc(g)}">`).join("")}</datalist>
+          <p class="small muted field-hint">Choose a standard group or type any new group name.</p></div>
         <div class="form-row"><label>Swimlane</label><input id="n-swimlane" list="swimlane-options" value="${esc(n.swimlane || "")}" placeholder="e.g. Front Office">
           <datalist id="swimlane-options">${[...new Set([...(f.swimlanes || []), "Front Office", "Data Platform", "Finance & Risk", "External / Client"])].map((o) => `<option value="${esc(o)}">`).join("")}</datalist></div>
         <div class="form-row"><label>Owner (team member)</label><input id="n-owner" list="owner-options" value="${esc(n.owner)}" placeholder="e.g. Lena (Data Eng)">
@@ -796,7 +877,7 @@
     if (state.highlight) {
       for (const id of p.node_ids) {
         const n = state.flow.nodes.find((x) => x.id === id);
-        if (n) state.hiddenTypes.delete(n.system_type);
+        if (n) state.hiddenTypes.delete(groupKey(n.system_type));
       }
       syncGroupToggles();
     }
@@ -810,6 +891,28 @@
 
   function syncGroupToggles() {
     document.querySelectorAll("#group-toggles .toggle").forEach((b) => b.classList.toggle("on", !state.hiddenTypes.has(b.dataset.type)));
+  }
+
+  // Rebuild the group show/hide chips and the legend from the groups used in this flow
+  // (standard groups plus any custom groups the user typed).
+  let groupSignature = null;
+  function renderGroupControls() {
+    const box = $("#group-toggles");
+    if (!box) return;
+    const groups = flowGroups();
+    const sig = groups.join("\u0000");
+    if (sig !== groupSignature) {
+      groupSignature = sig;
+      box.innerHTML = '<span class="tool-label">Groups</span>' + groups.map((g) =>
+        '<button class="chip toggle on" data-type="' + esc(g) + '" title="Show or hide the ' + esc(typeLabel(g)) + ' group">' +
+        '<i class="dot" style="background:' + groupColor(g) + '"></i>' + esc(isStandard(g) ? TYPE_LABEL[g] + "s" : g) + "</button>").join("");
+      const legend = $("#legend");
+      if (legend) {
+        legend.innerHTML = groups.map((g) => '<span><i class="dot" style="background:' + groupColor(g) + '"></i>' + esc(typeLabel(g)) + "</span>").join("") +
+          '<span><i class="line-hl"></i>Highlighted path</span>';
+      }
+    }
+    syncGroupToggles();
   }
 
   // Node drag
@@ -917,12 +1020,14 @@
   $("#btn-zoom-out").onclick = () => zoomAt(1 / 1.2);
   $("#btn-zoom-fit").onclick = fitView;
 
-  document.querySelectorAll("#group-toggles .toggle").forEach((b) => {
-    b.onclick = () => {
+  if ($("#group-toggles")) $("#group-toggles").addEventListener("click", (ev) => {
+    const b = ev.target.closest(".toggle");
+    if (!b) return;
+    (() => {
       const t = b.dataset.type;
       if (state.hiddenTypes.has(t)) state.hiddenTypes.delete(t); else state.hiddenTypes.add(t);
       syncGroupToggles(); renderGraph();
-    };
+    })();
   });
 
   $("#btn-swimlanes").onclick = () => {
@@ -953,7 +1058,8 @@
     if (!state.flow) return;
     const res = await modal({ title: "Add node", okText: "Add", fields: [
       { label: "Name", placeholder: "e.g. Settlement System" },
-      { label: "System type", type: "select", value: "source", options: TYPES.map((t) => ({ value: t, label: TYPE_LABEL[t] })) },
+      { label: "Group (system type)", type: "datalist", value: "Source", options: groupChoices(),
+        placeholder: "Pick a group or type a new one", hint: "Choose a standard group (Source, Vendor, Warehouse, Downstream) or type any new group name." },
       { label: "Owner (optional)" },
       { label: "Swimlane (optional)", placeholder: "e.g. Front Office" },
       { label: "Narration (optional, GPS view)", placeholder: "e.g. Investment order is getting booked" },
@@ -979,18 +1085,24 @@
     loadFlow(f.id);
   };
 
-  // Export (stub)
-  if ($("#btn-export")) $("#btn-export").onclick =async () => {
+  // Export (standalone interactive HTML)
+  if ($("#btn-export")) $("#btn-export").onclick = () => {
     if (!state.flow) return;
-    // TODO(export): once /api/flows/<id>/export/html returns a fully interactive standalone
-    // HTML file (viewer + embedded data, no network), trigger a download directly and offer
-    // an "embed code" snippet for Jira boards.
     const url = `/api/flows/${state.flow.id}/export/html`;
-    await modal({ title: "Export as interactive HTML", okText: "Close", fields: [{ type: "html", html:
-      `<p class="muted">Interactive HTML export is a <b>stub</b> in this version. The endpoint returns a placeholder page with the flow data embedded.</p>
-       <p><a href="${url}" target="_blank" style="color:var(--accent-2)">Open export preview ↗</a> ·
-       <a href="${url}?download=1" style="color:var(--accent-2)">Download .html</a></p>
-       <p class="small muted">TODO: bundle the viewer so the file works offline and can be embedded in Jira boards or shared standalone.</p>` }] });
+    // Download the self-contained interactive HTML file directly.
+    const a = document.createElement("a");
+    a.href = url + "?download=1";
+    a.download = "";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast("Downloading interactive HTML export…");
+    // Offer to open it as well (read-only view, works offline, can be shared or attached in Jira).
+    modal({ title: "Export as interactive HTML", okText: "Close", fields: [{ type: "html", html:
+      `<p>The interactive HTML export of <b>${esc(state.flow.name)}</b> is downloading.</p>
+       <p class="muted">It is a single self-contained file: the diagram, swimlanes, groups, saved paths and sub-flows, with pan/zoom, group show/hide, path highlighting and sub-flow drill-down. It works offline and can be shared or attached to a Jira issue.</p>
+       <p><a href="${url}" target="_blank" rel="noopener" style="color:var(--accent-2)">Open export in a new tab ↗</a> ·
+       <a href="${url}?download=1" download style="color:var(--accent-2)">Download again</a></p>` }] });
   };
 
   document.addEventListener("keydown", (ev) => {
@@ -1180,69 +1292,506 @@
       document.querySelectorAll(".view-switch .tab").forEach((t) => t.classList.toggle("active", t === tab));
       $("#gps-view").hidden = state.viewpoint !== "gps";
       if (state.viewpoint === "gps") renderGps();
+      else gpsStop();
     };
   });
 
-  const gps = { index: 0, timer: null, pathId: null };
+  // ------------------------------------------------------------ GPS windshield view
+  // A perspective "windshield" drive along a saved path, drawn with the 2D canvas API
+  // (works without WebGL). Stops are landmarks beside the road; the camera drives
+  // forward between stops when playing or stepping, and the narration shows at each stop.
+  const gps = { index: 0, pos: 0, timer: null, raf: null, anim: null, pathId: null, driving: false, lastTs: 0, scroll: 0, ready: false };
+  const GPS_TRAVEL_MS = 1700, GPS_DWELL_MS = 1500, GPS_STOP_GAP = 70, GPS_CAM_BACK = 34;
+
+  function gpsCanvas() { return $("#gps-canvas"); }
+  function gpsCtx() {
+    const c = gpsCanvas();
+    if (!c) return null;
+    try { return c.getContext("2d"); } catch (e) { return null; }
+  }
+
   function renderGps() {
     const sel = $("#gps-path");
     const paths = state.flow ? state.flow.paths : [];
-    sel.innerHTML = paths.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("") || '<option value="">No saved paths</option>';
-    if (state.highlight?.pathId) sel.value = String(state.highlight.pathId);
-    gps.index = 0;
+    const keep = gps.pathId && paths.some((p) => p.id === gps.pathId) ? String(gps.pathId) : null;
+    sel.innerHTML = paths.map((p) => '<option value="' + p.id + '">' + esc(p.name) + "</option>").join("") || '<option value="">No saved paths</option>';
+    if (keep) sel.value = keep;
+    else if (state.highlight?.pathId) sel.value = String(state.highlight.pathId);
+    gpsStop();
+    gpsCancelAnim();
+    gps.index = 0; gps.pos = 0;
+    gps.pathId = Number(sel.value) || null;
     drawGpsStep();
+    gpsStartLoop();
   }
   function gpsPath() {
     const id = Number($("#gps-path").value);
     return state.flow?.paths.find((p) => p.id === id) || null;
   }
+  function gpsStops(p) {
+    return p ? p.node_ids.map((id) => state.flow.nodes.find((x) => x.id === id)).filter(Boolean) : [];
+  }
+
   function drawGpsStep() {
-    const road = $("#gps-road");
-    road.innerHTML = "";
     const p = gpsPath();
     const narration = $("#gps-narration");
-    if (!p) { narration.textContent = "Save a path to preview the journey."; return; }
-    const n = p.node_ids.length;
-    gps.index = Math.max(0, Math.min(gps.index, n - 1));
-    // TODO(gps-3d): replace these DOM stops with Three.js meshes placed along a spline.
-    p.node_ids.forEach((id, i) => {
-      const node = state.flow.nodes.find((x) => x.id === id);
-      if (!node) return;
+    const hud = $("#gps-hud");
+    const stops = gpsStops(p);
+    if (!p || !stops.length) {
+      narration.textContent = "Save a path to start the journey.";
+      if (hud) hud.hidden = true;
+      gps.index = 0; gps.pos = 0;
+      gpsDraw();
+      return;
+    }
+    gps.index = Math.max(0, Math.min(gps.index, stops.length - 1));
+    gps.pos = gps.index;
+    gpsUpdateCaption();
+    gpsDraw();
+    drawGpsFallback();
+  }
+
+  function gpsUpdateCaption() {
+    const p = gpsPath();
+    const stops = gpsStops(p);
+    const narration = $("#gps-narration");
+    const hud = $("#gps-hud");
+    if (!stops.length) return;
+    const cur = stops[gps.driving ? Math.min(stops.length - 1, Math.floor(gps.pos + 0.0001)) : gps.index];
+    if (gps.driving) {
+      const a = gps.anim;
+      const forward = !a || a.to >= a.from;
+      const next = stops[Math.max(0, Math.min(stops.length - 1, forward ? Math.ceil(gps.pos - 0.0001) : Math.floor(gps.pos + 0.0001)))];
+      narration.textContent = next ? (forward ? "Driving to " : "Returning to ") + next.name + "…" : "";
+    } else {
+      narration.textContent = cur ? (cur.narration || "Now at " + cur.name) : "";
+    }
+    if (hud) {
+      hud.hidden = false;
+      const at = gps.driving ? stops[Math.max(0, Math.min(stops.length - 1, Math.round(gps.pos)))] : stops[Math.max(0, Math.min(gps.index, stops.length - 1))];
+      hud.innerHTML = '<span class="gps-hud-step">Stop ' + (gps.index + 1) + " / " + stops.length + "</span>" +
+        '<span class="gps-hud-name"><i class="dot" style="background:' + groupColor(at.system_type) + '"></i>' + esc(at.name) + "</span>" +
+        '<span class="gps-hud-path">' + esc(p.name) + "</span>";
+    }
+  }
+
+  // ---- animation between stops
+  function gpsCancelAnim() {
+    gps.anim = null;
+    gps.driving = false;
+  }
+  function gpsGoTo(target, { animate = true } = {}) {
+    const stops = gpsStops(gpsPath());
+    if (!stops.length) return;
+    target = Math.max(0, Math.min(target, stops.length - 1));
+    const from = gps.pos;
+    gps.index = target;
+    if (!animate || Math.abs(target - from) < 0.001 || !gps.ready) {
+      gpsCancelAnim();
+      gps.pos = target;
+      gpsUpdateCaption();
+      gpsDraw();
+      return gpsArrive();
+    }
+    gps.driving = true;
+    gps.anim = { from, to: target, start: performance.now(), dur: GPS_TRAVEL_MS * Math.min(2, Math.max(0.6, Math.abs(target - from))) };
+    gpsUpdateCaption();
+  }
+  function gpsArrive() {
+    if (gps.timer) {
+      // playing: dwell at the stop, then continue
+      clearTimeout(gps.dwell);
+      gps.dwell = setTimeout(() => {
+        if (!gps.timer) return;
+        const stops = gpsStops(gpsPath());
+        if (gps.index >= stops.length - 1) return gpsStop();
+        gpsGoTo(gps.index + 1);
+      }, GPS_DWELL_MS);
+    }
+  }
+  function gpsTickAnim(ts) {
+    if (!gps.anim) return;
+    const a = gps.anim;
+    let t = Math.min(1, (ts - a.start) / a.dur);
+    const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;  // ease in-out
+    gps.pos = a.from + (a.to - a.from) * e;
+    if (t >= 1) {
+      gps.pos = a.to;
+      gps.anim = null;
+      gps.driving = false;
+      gpsUpdateCaption();
+      gpsArrive();
+    } else if (Math.floor(ts / 250) !== Math.floor((gps._capTs || 0) / 250)) {
+      gps._capTs = ts;
+      gpsUpdateCaption();
+    }
+  }
+
+  function gpsStartLoop() {
+    if (gps.raf || !gps.ready) return;
+    const loop = (ts) => {
+      gps.raf = null;
+      if (state.viewpoint !== "gps") return;
+      const dt = gps.lastTs ? Math.min(64, ts - gps.lastTs) : 16;
+      gps.lastTs = ts;
+      gpsTickAnim(ts);
+      if (gps.driving) gps.scroll += dt * 0.02;
+      gpsDraw(ts);
+      gps.raf = requestAnimationFrame(loop);
+    };
+    gps.raf = requestAnimationFrame(loop);
+  }
+
+  // ---- drawing
+  function gpsRoundRect(ctx, x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function gpsDraw(ts = performance.now()) {
+    const canvas = gpsCanvas();
+    const ctx = gpsCtx();
+    const stage = $("#gps-stage");
+    if (!canvas || !ctx || !stage) return;
+    const rect = stage.getBoundingClientRect();
+    const W = Math.max(320, Math.round(rect.width)), H = Math.max(240, Math.round(rect.height));
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (canvas.width !== W * dpr || canvas.height !== H * dpr) {
+      canvas.width = W * dpr; canvas.height = H * dpr;
+      canvas.style.width = W + "px"; canvas.style.height = H + "px";
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const horizon = H * 0.40;
+    const camH = 3.2;          // camera height above the road (world units)
+    const focal = H * 0.95;
+    const roadHalf = 5.2;
+    const camZ = gps.pos * GPS_STOP_GAP - GPS_CAM_BACK;
+    const project = (x, z, y = 0) => {
+      const dz = Math.max(0.6, z - camZ);
+      const s = focal / dz;
+      return { x: W / 2 + x * s, y: horizon + (camH - y) * s, s, dz };
+    };
+
+    // Sky
+    const sky = ctx.createLinearGradient(0, 0, 0, horizon + 40);
+    sky.addColorStop(0, "#070a1f");
+    sky.addColorStop(0.6, "#1b1a4a");
+    sky.addColorStop(1, "#4a3b7a");
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, W, H);
+    // Stars
+    ctx.fillStyle = "#ffffffaa";
+    for (let i = 0; i < 60; i++) {
+      const sx = ((i * 97.13) % 1 * 0 + ((i * 7919) % 1000) / 1000) * W;
+      const sy = (((i * 104729) % 1000) / 1000) * horizon * 0.8;
+      ctx.fillRect(sx, sy, 1.4, 1.4);
+    }
+    // Distant skyline / hills on the horizon for depth
+    ctx.fillStyle = "#151538";
+    ctx.beginPath();
+    ctx.moveTo(0, horizon + 2);
+    for (let i = 0; i <= 24; i++) {
+      const x = (i / 24) * W;
+      const h = 10 + ((i * 37) % 5) * 9 + (i % 3) * 6;
+      ctx.lineTo(x, horizon - h);
+      ctx.lineTo(x + W / 48, horizon - h);
+    }
+    ctx.lineTo(W, horizon + 2);
+    ctx.closePath();
+    ctx.fill();
+    // Horizon glow
+    const glow = ctx.createRadialGradient(W / 2, horizon, 0, W / 2, horizon, W * 0.45);
+    glow.addColorStop(0, "#f59e0b33");
+    glow.addColorStop(1, "#f59e0b00");
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, horizon - 120, W, 160);
+
+    // Ground
+    const ground = ctx.createLinearGradient(0, horizon, 0, H);
+    ground.addColorStop(0, "#1a2338");
+    ground.addColorStop(1, "#0a0f1c");
+    ctx.fillStyle = ground;
+    ctx.fillRect(0, horizon, W, H - horizon);
+
+    const far = camZ + 900;
+    const near = camZ + 0.8;
+    const quad = (x1, x2, zNear, zFar, color) => {
+      const a = project(x1, zFar), b = project(x2, zFar), c = project(x2, zNear), d = project(x1, zNear);
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(c.x, c.y); ctx.lineTo(d.x, d.y);
+      ctx.closePath();
+      ctx.fill();
+    };
+    // Shoulders and road, receding to the vanishing point
+    quad(-roadHalf - 2.2, -roadHalf, near, far, "#2b3448");
+    quad(roadHalf, roadHalf + 2.2, near, far, "#2b3448");
+    quad(-roadHalf, roadHalf, near, far, "#262c3b");
+
+    // Edge lines
+    const line = (x, color, width) => {
+      const a = project(x, far), b = project(x, near);
+      ctx.strokeStyle = color; ctx.lineWidth = width;
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    };
+    line(-roadHalf + 0.35, "#e2e8f0cc", 2);
+    line(roadHalf - 0.35, "#e2e8f0cc", 2);
+
+    // Dashed centre line (dashes move toward the viewer while driving)
+    const dashLen = 7, gap = 7, period = dashLen + gap;
+    const offset = ((gps.scroll * 30) % period + period) % period;
+    let z = camZ - period + offset;
+    const zEnd = camZ + 700;
+    ctx.fillStyle = "#fbbf24dd";
+    while (z < zEnd) {
+      const z0 = Math.max(z, near), z1 = Math.min(z + dashLen, zEnd);
+      if (z1 > z0 && z + dashLen > camZ) {
+        const a = project(-0.14, z1), b = project(0.14, z1), c = project(0.14, z0), d = project(-0.14, z0);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(c.x, c.y); ctx.lineTo(d.x, d.y);
+        ctx.closePath(); ctx.fill();
+      }
+      z += period;
+    }
+
+    // Roadside posts for a sense of speed and depth
+    for (let k = Math.floor(camZ / 20) * 20; k < camZ + 600; k += 20) {
+      if (k < near) continue;
+      for (const side of [-1, 1]) {
+        const base = project(side * (roadHalf + 3.2), k);
+        const top = project(side * (roadHalf + 3.2), k, 1.6);
+        ctx.strokeStyle = "#94a3b8aa";
+        ctx.lineWidth = Math.max(1, 0.12 * base.s);
+        ctx.beginPath(); ctx.moveTo(base.x, base.y); ctx.lineTo(top.x, top.y); ctx.stroke();
+        ctx.fillStyle = "#fde68acc";
+        ctx.fillRect(top.x - 0.15 * base.s, top.y, 0.3 * base.s, 0.25 * base.s);
+      }
+    }
+
+    // Landmarks: one per stop, alternating sides of the road, drawn far-to-near
+    const stops = gpsStops(gpsPath());
+    const order = stops.map((n, i) => i).sort((a, b) => b - a);
+    const currentIdx = gps.driving ? -1 : gps.index;
+    for (const i of order) {
+      const node = stops[i];
+      const zStop = i * GPS_STOP_GAP;
+      if (zStop < camZ + 2) continue;           // already passed behind the vehicle
+      const side = i % 2 === 0 ? 1 : -1;
+      const color = groupColor(node.system_type);
+      const isCurrent = i === currentIdx;
+      const passed = i < gps.pos - 0.05;
+
+      // Marker stripe across the road at the stop
+      const m0 = project(-roadHalf, zStop - 0.8), m1 = project(roadHalf, zStop - 0.8);
+      const m2 = project(roadHalf, zStop + 0.8), m3 = project(-roadHalf, zStop + 0.8);
+      ctx.fillStyle = isCurrent ? "#fbbf2488" : "#ffffff22";
+      ctx.beginPath(); ctx.moveTo(m0.x, m0.y); ctx.lineTo(m1.x, m1.y); ctx.lineTo(m2.x, m2.y); ctx.lineTo(m3.x, m3.y);
+      ctx.closePath(); ctx.fill();
+
+      // Building block set back from the road
+      const bx0 = side * (roadHalf + 3.5), bx1 = side * (roadHalf + 13);
+      const height = 9 + (i % 3) * 2.5;
+      const face = [project(bx0, zStop - 6, 0), project(bx1, zStop - 6, 0), project(bx1, zStop - 6, height), project(bx0, zStop - 6, height)];
+      const back = [project(bx0, zStop + 8, 0), project(bx1, zStop + 8, 0), project(bx1, zStop + 8, height), project(bx0, zStop + 8, height)];
+      ctx.fillStyle = passed ? "#1b2336" : "#222c45";
+      ctx.beginPath(); ctx.moveTo(face[3].x, face[3].y); ctx.lineTo(back[3].x, back[3].y); ctx.lineTo(back[2].x, back[2].y); ctx.lineTo(face[2].x, face[2].y);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = passed ? "#161d2e" : "#1a2238";
+      ctx.beginPath(); ctx.moveTo(face[1].x, face[1].y); ctx.lineTo(back[1].x, back[1].y); ctx.lineTo(back[2].x, back[2].y); ctx.lineTo(face[2].x, face[2].y);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = passed ? "#1e2638" : "#26314d";
+      ctx.beginPath(); ctx.moveTo(face[0].x, face[0].y); ctx.lineTo(face[1].x, face[1].y); ctx.lineTo(face[2].x, face[2].y); ctx.lineTo(face[3].x, face[3].y);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = color; ctx.globalAlpha = passed ? 0.45 : 0.9;
+      ctx.lineWidth = Math.max(1, 0.12 * face[0].s);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      // Windows
+      const fs = face[0].s;
+      ctx.fillStyle = isCurrent ? "#fde68acc" : "#93c5fd55";
+      const cols = 4, rows = 3;
+      for (let c = 0; c < cols; c++) {
+        for (let r = 0; r < rows; r++) {
+          const wx = bx0 + (bx1 - bx0) * (0.14 + c * 0.22);
+          const wy = 1.8 + r * 2.4;
+          const wp = project(wx, zStop - 6, wy);
+          const ww = Math.abs(bx1 - bx0) * 0.12 * fs, wh = 1.3 * fs;
+          if (ww > 0.7) ctx.fillRect(wp.x - ww / 2, wp.y - wh, ww, wh);
+        }
+      }
+
+      // Road sign on a pole at the roadside, facing the driver
+      const poleX = side * (roadHalf + 1.6);
+      const poleBase = project(poleX, zStop);
+      const signBottom = 3.6, signH = 3.0, signW = 11;
+      const sb = project(poleX, zStop, signBottom);
+      ctx.strokeStyle = "#cbd5e1";
+      ctx.lineWidth = Math.max(1, 0.18 * poleBase.s);
+      ctx.beginPath(); ctx.moveTo(poleBase.x, poleBase.y); ctx.lineTo(sb.x, sb.y); ctx.stroke();
+      const cx = poleX + side * (signW / 2 - 0.6);
+      const c = project(cx, zStop, signBottom + signH / 2);
+      const w = signW * c.s, h = signH * c.s;
+      if (w < 6) continue;
+      ctx.save();
+      if (isCurrent) { ctx.shadowColor = "#fbbf24"; ctx.shadowBlur = 26; }
+      gpsRoundRect(ctx, c.x - w / 2, c.y - h / 2, w, h, Math.min(10, h * 0.2));
+      ctx.fillStyle = isCurrent ? "#1c2a1a" : "#0f3d2e";
+      if (!isCurrent) ctx.fillStyle = "#0b3b2c";
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.lineWidth = Math.max(1.5, 0.16 * c.s);
+      ctx.strokeStyle = isCurrent ? "#fbbf24" : "#e2e8f0cc";
+      ctx.stroke();
+      // step badge
+      const r = h * 0.3;
+      ctx.beginPath(); ctx.arc(c.x - w / 2 + r + h * 0.15, c.y, r, 0, Math.PI * 2);
+      ctx.fillStyle = color; ctx.fill();
+      ctx.fillStyle = "#0b1020";
+      ctx.font = "700 " + Math.max(6, r * 1.2) + "px system-ui, sans-serif";
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(String(i + 1), c.x - w / 2 + r + h * 0.15, c.y + 1);
+      // name + group
+      const tx = c.x - w / 2 + r * 2 + h * 0.35;
+      const maxW = c.x + w / 2 - tx - h * 0.2;
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#f8fafc";
+      let fsName = Math.max(6, h * 0.36);
+      ctx.font = "700 " + fsName + "px system-ui, sans-serif";
+      let name = node.name;
+      while (ctx.measureText(name).width > maxW && name.length > 2) name = name.slice(0, -2) + "…";
+      ctx.fillText(name, tx, c.y - h * 0.14);
+      if (h > 26) {
+        ctx.fillStyle = color;
+        ctx.font = "600 " + Math.max(5, h * 0.22) + "px system-ui, sans-serif";
+        let grp = typeLabel(node.system_type).toUpperCase();
+        while (ctx.measureText(grp).width > maxW && grp.length > 2) grp = grp.slice(0, -2) + "…";
+        ctx.fillText(grp, tx, c.y + h * 0.25);
+      }
+      ctx.restore();
+    }
+
+    // Headlight glow on the road ahead while driving
+    if (gps.driving) {
+      const hg = ctx.createRadialGradient(W / 2, H * 0.8, 10, W / 2, H * 0.8, W * 0.35);
+      hg.addColorStop(0, "#fef3c722");
+      hg.addColorStop(1, "#fef3c700");
+      ctx.fillStyle = hg;
+      ctx.fillRect(0, horizon, W, H - horizon);
+    }
+
+    // Windshield tint at the edges (glass vignette)
+    const vig = ctx.createRadialGradient(W / 2, H * 0.55, H * 0.35, W / 2, H * 0.55, W * 0.75);
+    vig.addColorStop(0, "#00000000");
+    vig.addColorStop(1, "#00000066");
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, W, H);
+    void ts;
+  }
+
+  function gpsInitCanvas() {
+    const ctx = gpsCtx();
+    const road = $("#gps-road");
+    if (ctx) {
+      gps.ready = true;
+      if (road) road.hidden = true;
+    } else {
+      // Canvas unavailable: fall back to the simple 2D storyboard of stops.
+      gps.ready = false;
+      if (road) road.hidden = false;
+      const c = gpsCanvas();
+      if (c) c.hidden = true;
+      $("#gps-stage")?.classList.add("fallback");
+    }
+  }
+
+  function drawGpsFallback() {
+    const road = $("#gps-road");
+    if (!road || gps.ready) return;
+    road.innerHTML = "";
+    const stops = gpsStops(gpsPath());
+    const n = stops.length;
+    stops.forEach((node, i) => {
       const stop = document.createElement("div");
-      stop.className = "gps-stop " + node.system_type + (i === gps.index ? " current" : "") + (i < gps.index ? " passed" : "");
+      stop.className = "gps-stop" + (i === gps.index ? " current" : "") + (i < gps.index ? " passed" : "");
       stop.style.left = (n === 1 ? 50 : 10 + (80 * i) / (n - 1)) + "%";
-      stop.style.top = "46%";
+      stop.style.top = "40%";
       const num = document.createElement("span");
       num.className = "gps-num";
+      num.style.borderColor = groupColor(node.system_type);
       num.textContent = String(i + 1);
       const label = document.createElement("span");
       label.textContent = node.name;
       stop.append(num, label);
       road.appendChild(stop);
-      if (i < n - 1) {
-        const seg = document.createElement("div");
-        seg.className = "gps-seg" + (i < gps.index ? " passed" : "");
-        seg.style.left = (10 + (80 * i) / (n - 1)) + "%";
-        seg.style.width = 80 / (n - 1) + "%";
-        road.appendChild(seg);
-      }
     });
-    const cur = state.flow.nodes.find((x) => x.id === p.node_ids[gps.index]);
-    narration.textContent = cur ? (cur.narration || `Now at ${cur.name}`) : "";
   }
-  function gpsStop() { clearInterval(gps.timer); gps.timer = null; $("#gps-play").textContent = "▶ Play"; }
+
+  function gpsStop() {
+    if (gps.anim) {
+      // Pause mid-drive: freeze where the vehicle is; Next/Prev/Play continue from here.
+      gps.anim = null;
+      gps.driving = false;
+    }
+    if (gps.timer) clearInterval(gps.timer);
+    gps.timer = null;
+    clearTimeout(gps.dwell);
+    $("#gps-play").textContent = "▶ Play";
+  }
+
   $("#gps-play").onclick = () => {
-    if (gps.timer) return gpsStop();
+    if (gps.timer) { gpsStop(); return; }
+    const stops = gpsStops(gpsPath());
+    if (stops.length < 2) return;
     $("#gps-play").textContent = "❚❚ Pause";
-    gps.timer = setInterval(() => {
-      const p = gpsPath();
-      if (!p || gps.index >= p.node_ids.length - 1) return gpsStop();
-      gps.index += 1; drawGpsStep();
-    }, 1800);
+    gps.timer = 1;  // marks "playing"; advancement is driven by arrival + dwell
+    if (!gps.ready) {
+      gps.timer = setInterval(() => {
+        if (gps.index >= stops.length - 1) return gpsStop();
+        gps.index += 1; drawGpsStep();
+      }, 1800);
+      return;
+    }
+    gpsStartLoop();
+    if (gps.index >= stops.length - 1) { gps.index = 0; gps.pos = 0; }
+    if (gps.anim) return;
+    gps.dwell = setTimeout(() => {
+      if (!gps.timer) return;
+      if (gps.index >= stops.length - 1) return gpsStop();
+      gpsGoTo(gps.index + 1);
+    }, 700);
   };
-  $("#gps-next").onclick = () => { gpsStop(); gps.index += 1; drawGpsStep(); };
-  $("#gps-prev").onclick = () => { gpsStop(); gps.index -= 1; drawGpsStep(); };
-  $("#gps-path").onchange = () => { gpsStop(); gps.index = 0; drawGpsStep(); };
+  $("#gps-next").onclick = () => {
+    gpsStop();
+    const stops = gpsStops(gpsPath());
+    if (!stops.length) return;
+    if (!gps.ready) { gps.index += 1; return drawGpsStep(); }
+    gps.index = Math.min(stops.length - 1, (gps.driving ? Math.floor(gps.pos + 0.001) : gps.index) + 1);
+    gpsGoTo(gps.index);
+    gpsStartLoop();
+  };
+  $("#gps-prev").onclick = () => {
+    gpsStop();
+    if (!gps.ready) { gps.index -= 1; return drawGpsStep(); }
+    gps.index = Math.max(0, (gps.driving ? Math.ceil(gps.pos - 0.001) : gps.index) - 1);
+    gpsGoTo(gps.index);
+    gpsStartLoop();
+  };
+  $("#gps-path").onchange = () => {
+    gpsStop(); gpsCancelAnim();
+    gps.pathId = Number($("#gps-path").value) || null;
+    gps.index = 0; gps.pos = 0;
+    drawGpsStep();
+    gpsStartLoop();
+  };
+  window.addEventListener("resize", () => { if (state.viewpoint === "gps") gpsDraw(); });
+  gpsInitCanvas();
 
   // ------------------------------------------------------------ telemetry banner
   async function initTelemetry() {
@@ -1295,6 +1844,7 @@
 
   async function boot() {
     if (SHARED) return bootShared();
+    applyReadOnly();
     await loadFlows();
     const hash = /flow=(\d+)/.exec(location.hash);
     const wanted = hash ? Number(hash[1]) : Number(localStorage.getItem("dataflow:lastFlow"));

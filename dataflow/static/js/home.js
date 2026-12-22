@@ -97,10 +97,16 @@
     const lanes = (f.swimlanes || []).slice(0, 3);
     const folder = f.folder_id ? folderName(f.folder_id) : "";
     const href = builderUrl(f.id);
+    const viewHref = builderUrl(f.id, "?mode=view");
+    const editHref = builderUrl(f.id, "?mode=edit");
+    // A viewer (shared as viewer) never gets an Edit mode option.
+    const canEdit = !opts.role || opts.role !== "viewer";
+    const modeButtons = '<a class="btn small" data-mode="view" href="' + viewHref + '" title="Open read-only">👁 View only</a>' +
+      (canEdit ? '<a class="btn small accent" data-mode="edit" href="' + editHref + '" title="Open in the editable builder">✎ Edit mode</a>' : "");
     const moveOptions = ['<option value="">Unfiled</option>'].concat(state.data.folders.map((fo) =>
       '<option value="' + fo.id + '"' + (fo.id === f.folder_id ? " selected" : "") + ">" + esc(fo.name) + "</option>")).join("");
     return '<article class="flow-card" data-flow="' + f.id + '">' +
-      '<a class="flow-card-link" href="' + href + '" title="Open in Graph Builder">' +
+      '<a class="flow-card-link" href="' + (canEdit ? href : viewHref) + '" title="Open in Graph Builder">' +
       '<div class="flow-card-top"><span class="flow-icon">⇄</span>' +
       (f.is_shared ? '<span class="pill shared-pill" title="Read-only link enabled">🔗 shared</span>' : "") +
       (opts.role ? '<span class="pill role-pill">' + esc(opts.role) + "</span>" : "") + "</div>" +
@@ -110,9 +116,9 @@
       (lanes.length ? '<div class="lane-chips">' + lanes.map((l) => '<span class="lane-chip">▤ ' + esc(l) + "</span>").join("") + "</div>" : "") +
       (opts.sharedBy ? '<div class="muted small">Shared by ' + esc(opts.sharedBy) + "</div>" : (folder && state.filter === "all" ? '<div class="muted small">📁 ' + esc(folder) + "</div>" : "")) +
       "</a>" +
-      (opts.readOnlyActions ? '<div class="flow-card-actions"><a class="btn small" href="' + href + '">Open →</a></div>' :
+      (opts.readOnlyActions ? '<div class="flow-card-actions">' + modeButtons + "</div>" :
         '<div class="flow-card-actions">' +
-        '<a class="btn small accent" href="' + href + '">Open in Builder</a>' +
+        modeButtons +
         '<button class="btn small" data-share-flow="' + f.id + '">⤴ Share</button>' +
         '<label class="move-label small muted">Move <select data-move-flow="' + f.id + '">' + moveOptions + "</select></label>" +
         '<button class="icon-btn" data-del-flow="' + f.id + '" title="Delete flow">✕</button>' +
@@ -163,7 +169,9 @@
       if (it.kind === "folder") {
         return '<article class="flow-card folder-card"><div class="flow-card-top"><span class="flow-icon">📁</span><span class="pill role-pill">' + esc(it.role) + "</span></div>" +
           "<h3>" + esc(it.name) + "</h3><p class=\"muted small\">Shared by " + esc(it.shared_by || "") + " · " + it.flows.length + " flow(s)</p>" +
-          '<ul class="shared-folder-flows">' + it.flows.map((f) => '<li><a href="' + builderUrl(f.id) + '">⇄ ' + esc(f.name) + "</a></li>").join("") + "</ul></article>";
+          '<ul class="shared-folder-flows">' + it.flows.map((f) => '<li><a href="' + builderUrl(f.id, it.role === "viewer" ? "?mode=view" : "") + '">⇄ ' + esc(f.name) + "</a>" +
+            '<span class="shared-folder-modes"><a class="btn small" data-mode="view" href="' + builderUrl(f.id, "?mode=view") + '">👁 View only</a>' +
+            (it.role === "viewer" ? "" : '<a class="btn small accent" data-mode="edit" href="' + builderUrl(f.id, "?mode=edit") + '">✎ Edit mode</a>') + "</span></li>").join("") + "</ul></article>";
       }
       return flowCard(it, { role: it.role, sharedBy: it.shared_by, readOnlyActions: true });
     }).join("");

@@ -7,6 +7,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from .extensions import db
 
 SYSTEM_TYPES = ("source", "vendor", "warehouse", "downstream")
+# Nodes may also use any custom group name typed by the user (see api.normalize_group).
+GROUP_MAX_LEN = 120
 
 
 def utcnow():
@@ -103,7 +105,7 @@ class Node(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     flow_id = db.Column(db.Integer, db.ForeignKey("flows.id", ondelete="CASCADE"), nullable=False)
     name = db.Column(db.String(200), nullable=False)
-    system_type = db.Column(db.String(20), nullable=False, default="source")
+    system_type = db.Column(db.String(GROUP_MAX_LEN), nullable=False, default="source")  # group name (standard or custom)
     description = db.Column(db.Text, default="")
     # Narration shown while the cinematic "GPS" view walks through this node.
     narration = db.Column(db.String(300), default="")

@@ -148,3 +148,16 @@ def _migrate_schema():
             if col not in flow_cols:
                 with db.engine.begin() as conn:
                     conn.execute(text("ALTER TABLE flows ADD COLUMN %s %s" % (col, ddl)))
+
+    # Widen nodes.system_type so custom group names fit (older schemas used VARCHAR(20)).
+    col = next((c for c in inspector.get_columns("nodes") if c["name"] == "system_type"), None)
+    length = getattr(col["type"], "length", None) if col else None
+    if length is not None and length < 120:
+        dialect = db.engine.dialect.name
+        if dialect in ("postgresql", "postgres"):
+            with db.engine.begin() as conn:
+                conn.execute(text("ALTER TABLE nodes ALTER COLUMN system_type TYPE VARCHAR(120)"))
+        elif dialect in ("mysql", "mariadb"):
+            with db.engine.begin() as conn:
+                conn.execute(text("ALTER TABLE nodes MODIFY COLUMN system_type VARCHAR(120) NOT NULL"))
+        # SQLite does not enforce VARCHAR lengths, so existing SQLite databases need no change.

@@ -103,7 +103,9 @@ def test_node_crud_and_positions(demo):
     assert res.status_code == 201
     node = res.get_json()
     assert node["owner"] == "Kim" and node["narration"] == "Hello"
-    assert demo.post(f"/api/flows/{fid}/nodes", json={"name": "B", "system_type": "bogus"}).status_code == 400
+    # custom group names are allowed (groups are no longer limited to the standard four)
+    custom = demo.post(f"/api/flows/{fid}/nodes", json={"name": "B", "system_type": "Reporting"})
+    assert custom.status_code == 201 and custom.get_json()["system_type"] == "Reporting"
     assert demo.post(f"/api/flows/{fid}/nodes", json={"system_type": "source"}).status_code == 400
 
     upd = demo.patch(f"/api/nodes/{node['id']}", json={"name": "A2", "system_type": "warehouse", "owner": "Lee"}).get_json()
@@ -281,17 +283,48 @@ def test_telemetry_endpoint_drops_extra_fields(client, app):
     assert client.post("/api/telemetry", json={}).status_code == 400
 
 
-# ---------------------------------------------------------- stubbed export
-def test_export_html_stub(demo, main_flow):
+# ---------------------------------------------------------- HTML export
+def test_export_html_interactive(demo, main_flow):
     res = demo.get(f"/api/flows/{main_flow['id']}/export/html")
     assert res.status_code == 200
     assert res.mimetype == "text/html"
     body = res.get_data(as_text=True)
-    assert "TODO" in body and "Custodian Bank" in body
+    assert "TODO" not in body and "stub" not in body.lower()
+    assert "window.DATAFLOW_EXPORT" in body
+    assert "Custodian Bank" in body
+    assert "<svg id=" + chr(34) + "canvas" + chr(34) in body
+    assert 'src="/static' not in body and '<link rel="stylesheet"' not in body
+    assert "{{ " not in body
     dl = demo.get(f"/api/flows/{main_flow['id']}/export/html?download=1")
     assert "attachment" in dl.headers["Content-Disposition"]
+    assert dl.headers["Content-Disposition"].endswith('.html"')
+
+
+def test_export_includes_subflows(demo, main_flow):
+    body = demo.get(f"/api/flows/{main_flow['id']}/export/html").get_data(as_text=True)
+    import json, re
+    m = re.search(r"window\.DATAFLOW_EXPORT = (\{.*?\});</script>", body, re.S)
+    data = json.loads(m.group(1).replace("<\\/", "</"))
+    assert str(main_flow["id"]) == str(data["root_id"])
+    names = {f["name"] for f in data["flows"].values()}
+    assert "Investments DataFlow" in names and len(names) >= 2  # sub-flows embedded for drill-down
+
+
+def test_export_allowed_for_viewer_and_view_mode(app, demo, main_flow):
+    fid = main_flow["id"]
+    assert demo.get(f"/api/flows/{fid}/export/html", headers={"X-DataFlow-Mode": "view"}).status_code == 200
+    demo.post(f"/api/shares/flow/{fid}/invites", json={"email": "vx@example.com", "role": "viewer"})
+    viewer = app.test_client()
+    viewer.post("/register", json={"email": "vx@example.com", "password": "password123", "name": "V"})
+    viewer.post("/login", json={"email": "vx@example.com", "password": "password123"})
+    assert viewer.get(f"/api/flows/{fid}/export/html").status_code == 200
+    stranger = app.test_client()
+    stranger.post("/register", json={"email": "sx@example.com", "password": "password123", "name": "S"})
+    stranger.post("/login", json={"email": "sx@example.com", "password": "password123"})
+    assert stranger.get(f"/api/flows/{fid}/export/html").status_code == 404
+    assert app.test_client().get(f"/api/flows/{fid}/export/html").status_code == 401
 
 
 def test_gps_view_markup_present(demo):
     html = demo.get("/builder").get_data(as_text=True)
-    assert "gps-view" in html and "TODO(gps-3d)" in html
+    assert "gps-view" in html and "gps-canvas" in html

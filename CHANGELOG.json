@@ -1,5 +1,10 @@
 [
   {
+    "title": "Custom node groups, View only / Edit mode on the Homepage, 3D windshield GPS view, and interactive HTML export",
+    "date": "2026-12-21",
+    "body": "Add a node with any group name (standard groups are suggested). Each Homepage flow offers View only and Edit mode. The GPS 3D view is now a perspective drive seen through a vehicle windshield. Export HTML now downloads a self-contained interactive read-only diagram instead of a text placeholder."
+  },
+  {
     "title": "Add Homepage workspace hub with folders, sharing, What's New and guide; GitHub repo to DataFlow builder; free LLM presets",
     "date": "2026-12-18"
   },

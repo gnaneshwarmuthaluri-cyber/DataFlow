@@ -2,6 +2,7 @@
 import html
 import json
 import os
+import re
 from collections import deque
 
 from flask import Blueprint, Response, abort, current_app, jsonify, request
@@ -10,7 +11,7 @@ from flask_login import current_user, login_required
 from . import importers, telemetry
 from .extensions import db
 from . import access
-from .models import SYSTEM_TYPES, Edge, Flow, Folder, Node, Path, TelemetryEvent
+from .models import GROUP_MAX_LEN, SYSTEM_TYPES, Edge, Flow, Folder, Node, Path, TelemetryEvent
 
 api_bp = Blueprint("api", __name__, url_prefix="/api")
 
@@ -27,6 +28,15 @@ def _error(message, status=400):
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
+class ViewModeError(Exception):
+    """A write was attempted while the builder is open in View only mode."""
+
+
+@api_bp.errorhandler(ViewModeError)
+def _view_mode_error(_exc):
+    return _error("This flow is open in view-only mode; switch to Edit mode to make changes", 403)
+
+
 def _check(flow, write=None):
     role = access.flow_role(flow)
     if not access.can_read(role):
@@ -35,7 +45,14 @@ def _check(flow, write=None):
         write = request.method in WRITE_METHODS and not (request.endpoint or "").endswith("export_html")
     if write and not access.can_write(role):
         abort(403, description="You have view-only access to this flow")
+    if write and view_mode_requested():
+        raise ViewModeError()
     return role
+
+
+def view_mode_requested():
+    """True when the builder was opened in View only mode (?mode=view sends X-DataFlow-Mode: view)."""
+    return (request.headers.get("X-DataFlow-Mode") or "").strip().lower() == "view"
 
 
 def _get_flow(flow_id, write=None):
@@ -73,6 +90,23 @@ def _get_path(path_id):
 def _node_dict(node):
     sub = Flow.query.filter_by(parent_node_id=node.id, parent_flow_id=node.flow_id).first()
     return node.to_dict(sub.id if sub else None)
+
+
+def normalize_group(value, default="source"):
+    """Validate a node group (system_type). Standard groups are matched case-insensitively;
+    any other non-empty name up to GROUP_MAX_LEN characters is accepted as a custom group.
+    Returns (group, error_message)."""
+    if value is None:
+        return default, None
+    name = " ".join(str(value).split())
+    if not name:
+        return default, None
+    for std in SYSTEM_TYPES:
+        if name.lower() == std:
+            return std, None
+    if len(name) > GROUP_MAX_LEN:
+        return None, f"Group name must be {GROUP_MAX_LEN} characters or fewer"
+    return name, None
 
 
 def _float(value, default=0.0):
@@ -210,6 +244,8 @@ def create_flow():
     if parent_node_id and not parent_flow_id:
         parent_flow_id = _get_node(int(parent_node_id)).flow_id
     if parent_flow_id:
+        if view_mode_requested():
+            raise ViewModeError()
         parent = _get_flow(int(parent_flow_id))
         parent_flow_id = parent.id
         if parent_node_id:
@@ -311,9 +347,10 @@ def create_node(flow_id):
     name = (data.get("name") or "").strip()
     if not name:
         return _error("Node name is required")
-    system_type = data.get("system_type") or "source"
-    if system_type not in SYSTEM_TYPES:
-        return _error(f"system_type must be one of {', '.join(SYSTEM_TYPES)}")
+    # "group" is accepted as an alias for system_type. Custom group names are allowed.
+    system_type, err = normalize_group(data.get("system_type", data.get("group")))
+    if err:
+        return _error(err)
     count = len(flow.nodes)
     node = Node(
         flow_id=flow.id, name=name, system_type=system_type,
@@ -345,10 +382,11 @@ def update_node(node_id):
         if not name:
             return _error("Node name cannot be empty")
         node.name = name
-    if "system_type" in data:
-        if data["system_type"] not in SYSTEM_TYPES:
-            return _error(f"system_type must be one of {', '.join(SYSTEM_TYPES)}")
-        node.system_type = data["system_type"]
+    if "system_type" in data or "group" in data:
+        system_type, err = normalize_group(data.get("system_type", data.get("group")))
+        if err:
+            return _error(err)
+        node.system_type = system_type
     for field in ("description", "narration"):
         if field in data:
             setattr(node, field, data.get(field) or "")
@@ -567,41 +605,87 @@ def auto_route(flow_id):
     return jsonify({"node_ids": nodes, "edge_ids": edges})
 
 
-# ------------------------------------------------------- export (stubbed)
+# ------------------------------------------------------- export (standalone HTML)
+def _export_tree(flow):
+    """The flow plus all of its descendant sub-flows, keyed by id, as read-only payloads."""
+    flows, stack, seen = {}, [flow], set()
+    while stack:
+        cur = stack.pop()
+        if cur.id in seen:
+            continue
+        seen.add(cur.id)
+        d = cur.to_dict(full=True)
+        d["access"] = "public"
+        d["read_only"] = True
+        d.pop("share_token", None)
+        flows[str(cur.id)] = d
+        stack.extend(cur.children)
+    return flows
+
+
+def _safe_script(text):
+    # Never allow embedded content to close the surrounding <script> element.
+    return text.replace("</", "<\\/")
+
+
+def build_export_html(flow):
+    """Self-contained interactive, read-only HTML document for a flow (works offline)."""
+    static = os.path.join(current_app.root_path, "static")
+    templates = os.path.join(current_app.root_path, "templates")
+    with open(os.path.join(templates, "shared.html"), encoding="utf-8") as fh:
+        page = fh.read()
+    css = ""
+    for name in ("style.css", "home.css"):
+        with open(os.path.join(static, "css", name), encoding="utf-8") as fh:
+            css += fh.read() + "\n"
+    with open(os.path.join(static, "js", "app.js"), encoding="utf-8") as fh:
+        js = fh.read()
+
+    # Drop template syntax and turn linked assets into inline ones.
+    page = re.sub(r'\s*<link rel="stylesheet"[^>]*>', "", page)
+    page = page.replace("<script src=\"{{ url_for('static', filename='js/app.js') }}\"></script>", "")
+    page = page.replace("{{ version }}", "")
+    page = re.sub(r"{{[^}]*}}", "", page)
+    page = page.replace("<title>Shared · DataFlow</title>", f"<title>{html.escape(flow.name)} · DataFlow export</title>")
+    page = page.replace(' data-shared-kind="{{ kind }}" data-shared-token="{{ token }}"', "")
+    page = re.sub(r'data-shared-kind="[^"]*"\s*', '', page)
+    page = re.sub(r'data-shared-token="[^"]*"\s*', '', page)
+    page = page.replace('<span class="pill readonly-pill">Read-only shared view</span>',
+                        '<span class="pill readonly-pill">Read-only export</span>')
+    page = re.sub(r'\s*<a class="btn ghost" href="/login">Sign in to DataFlow</a>', "", page)
+    page = page.replace("</head>", "<style>\n" + css.replace("</", "<\\/") + "</style>\n</head>", 1)
+
+    payload = json.dumps({"root_id": flow.id, "flows": _export_tree(flow)}, ensure_ascii=False)
+    payload = payload.replace("</", "<\\/").replace("<!--", "<\\!--")
+    scripts = ("<script>window.DATAFLOW_EXPORT = " + payload + ";</script>\n"
+               "<script>\n" + _safe_script(js) + "\n</script>\n")
+    page = page.replace("</body>", scripts + "</body>", 1)
+    return page
+
+
+def _export_filename(flow):
+    base = re.sub(r"[^A-Za-z0-9._-]+", "-", flow.name).strip("-") or f"flow-{flow.id}"
+    return f"{base[:80]}-dataflow.html"
+
+
 @api_bp.get("/flows/<int:flow_id>/export/html")
 @login_required
 def export_html(flow_id):
     """Export a flow as a standalone interactive HTML file.
 
-    TODO(export): Generate a fully self-contained HTML document that embeds:
-      - the flow JSON (nodes, edges, saved paths, sub-flows) in a <script> tag,
-      - a copy of the viewer (static/js/app.js + static/css/style.css) inlined,
-      - read-only interactions: pan/zoom, group toggles, path highlighting,
-        and drill-down into embedded sub-flows,
-      - no external network requests, so the file works offline and can be
-        attached to / embedded in Jira boards (via an HTML macro or attachment
-        preview) or shared as a standalone file.
-    For now this returns a placeholder page containing the flow data.
+    The document embeds the flow JSON (nodes, edges, saved paths and all sub-flows),
+    the read-only viewer (static/js/app.js + CSS) and makes no external network
+    requests, so it works offline and can be attached to / embedded in Jira boards
+    or shared as a standalone file. Anyone who can read the flow (owner, editor,
+    viewer, including in View only mode) can export it.
+    Add ?download=1 to download it as an attachment.
     """
-    flow = _get_flow(flow_id)
-    data = flow.to_dict(full=True)
-    payload = json.dumps(data, indent=2).replace("</", "<" + "\\/")
-    page = f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<title>{html.escape(flow.name)} - DataFlow export (preview)</title>
-<style>body{{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;padding:32px}}
-.note{{border:1px dashed #f59e0b;padding:12px 16px;border-radius:8px;color:#fcd34d}}
-pre{{background:#1e293b;padding:16px;border-radius:8px;overflow:auto}}</style></head>
-<body>
-<h1>{html.escape(flow.name)}</h1>
-<p class="note"><strong>Export preview (stub).</strong> TODO: bundle the interactive
-DataFlow viewer here so this file can be embedded in Jira or shared standalone.</p>
-<h2>Embedded flow data</h2>
-<pre id="dataflow-data">{html.escape(payload)}</pre>
-</body></html>"""
+    import re as _re  # noqa: F401 - re is imported at module level
+    flow = _get_flow(flow_id, write=False)
+    page = build_export_html(flow)
     headers = {}
     if request.args.get("download"):
-        headers["Content-Disposition"] = f'attachment; filename="dataflow-{flow.id}.html"'
+        headers["Content-Disposition"] = f'attachment; filename="{_export_filename(flow)}"'
     return Response(page, mimetype="text/html", headers=headers)
 
 

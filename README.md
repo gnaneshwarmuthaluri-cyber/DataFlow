@@ -13,7 +13,7 @@ Data moves through a maze of source systems, vendors, warehouses and downstream 
 | Data flow builder: nodes (`source`, `vendor`, `warehouse`, `downstream`) and named connections, full create/edit/delete, drag to reposition (positions saved), multiple flows | ✅ Working |
 | Sub-flow assignment: owner on every node and connection, drill-down into sub-flows with breadcrumbs, owner filter | ✅ Working |
 | Path highlighting: **Path** button / saved paths highlight one end-to-end route and dim the rest; build, name and save custom paths | ✅ Working |
-| Grouping by system type with colour coding and show/hide toggles | ✅ Working |
+| Grouping by system type with colour coding and show/hide toggles | ✅ Working; groups are user-defined: pick a standard group or type any new group name when adding or editing a node |
 | Zoom in/out, fit-to-view, mouse-wheel zoom, drag-to-pan | ✅ Working |
 | Authentication: email/password (Flask-Login) + GitHub OAuth | ✅ Working |
 | Anonymous opt-in telemetry | ✅ Working |
@@ -25,8 +25,8 @@ Data moves through a maze of source systems, vendors, warehouses and downstream 
 | Automatic "What's New" feed from git history (falls back to `CHANGELOG.json`) | ✅ Working |
 | Interactive "How it works" guide with jump-in action buttons | ✅ Working |
 | GitHub Repo → DataFlow builder (free local analyzer, optional free LLM enhancement) | ✅ Working |
-| Cinematic "GPS" 3D view | 🚧 Stub: 2D storyboard preview + `TODO(gps-3d)` plan for Three.js/WebGL |
-| Export as interactive standalone HTML (Jira embed / sharing) | 🚧 Stub: button + `/api/flows/<id>/export/html` placeholder with `TODO(export)` |
+| Cinematic "GPS" 3D view | ✅ Working: perspective windshield drive along a saved path (canvas), with landmarks, motion between stops and narration; falls back to a 2D storyboard if canvas is unavailable |
+| Export as interactive standalone HTML (Jira embed / sharing) | ✅ Working: one self-contained .html file with the read-only viewer, flow data and sub-flows inlined; works offline |
 
 ## Quickstart
 
@@ -96,8 +96,9 @@ Database upgrades are automatic: on startup DataFlow adds the new `flows.folder_
 - **Sub-flows:** nodes with a sub-flow show a *sub-flow ↗* badge. Select any node and choose *Create sub-flow* / *Open sub-flow*. Use the breadcrumbs at the top to go back.
 - **Owners:** assign an owner in the details panel; use the *Owner* dropdown to focus on one team member's part of the flow.
 - **Paths:** click a saved path in the sidebar or press *✦ Path* to highlight it. *+ Build* lets you click nodes in order (or connections), then name and save the path.
-- **Groups:** toggle *Sources*, *Vendors*, *Warehouses*, *Downstreams*.
-- **Views:** switch between *Graph* and the *GPS 3D* preview.
+- **Groups:** toggle *Sources*, *Vendors*, *Warehouses*, *Downstreams* and any custom groups. When you add a node (or edit one in the inspector), the **Group** field suggests the standard groups but accepts any new name you type; new groups get their own colour and show/hide toggle.
+- **Views:** switch between *Graph* and the *GPS 3D* windshield drive. Pick a saved path, then use *Play*, *Pause*, *Prev* and *Next* to travel between stops.
+- **View only / Edit mode:** every flow on the Homepage has **View only** (read-only; the server also rejects edits sent from view-only mode) and **Edit mode** (the normal builder). People a flow was shared with as *viewer* only get View only.
 
 ## Swimlanes
 
@@ -191,7 +192,7 @@ All `/api` routes require a signed-in session, except the telemetry collector, `
 | GET / POST | `/api/flows/<id>/paths` | List / save paths (`node_ids` or `edge_ids`) |
 | PATCH / DELETE | `/api/paths/<id>` | Update / delete a saved path |
 | GET | `/api/flows/<id>/route?from=&to=` | Shortest route between two nodes |
-| GET | `/api/flows/<id>/export/html` | Interactive HTML export (stub) |
+| GET | `/api/flows/<id>/export/html` | Interactive standalone HTML export (read-only; add ?download=1 to download) |
 | GET / POST | `/api/telemetry/status`, `/api/telemetry/consent` | Telemetry status / opt-in choice |
 | POST | `/api/telemetry` | Reference collector for anonymous events |
 
@@ -205,7 +206,7 @@ dataflow/
 │   ├── __init__.py         # app factory, DB selection, auto-seed
 │   ├── models.py           # User, Flow, Node, Edge, Path, settings, telemetry
 │   ├── auth.py             # email/password + GitHub OAuth routes
-│   ├── api.py              # JSON API, export stub, telemetry endpoints
+│   ├── api.py              # JSON API, standalone HTML export, telemetry endpoints
 │   ├── seed.py             # demo user + Investments DataFlow example
 │   ├── importers.py        # .vsdx parser, local text parser, GitHub repo analyzer, optional LLM client
 │   ├── workspace.py        # folders, sharing (links + email invites), public shares, What's New
@@ -245,8 +246,7 @@ pytest
 
 ## Roadmap
 
-- Cinematic "GPS" 3D view with Three.js camera transitions and per-node narration (nodes already store `narration`).
-- Standalone interactive HTML export for Jira boards and sharing.
+- Optional spoken narration (Web Speech API) in the GPS view.
 
 ## Contributing
 
